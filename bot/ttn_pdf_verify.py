@@ -171,6 +171,7 @@ def _np_canonical_forms(digits: str) -> set[str]:
 
 
 def _np_numbers_match(expected: str, found: str) -> bool:
+    """Кожна цифра має збігатися. Префікс 13 vs 14 не вважаємо збігом."""
     a = _digits_only(expected)
     b = _digits_only(found)
     if not a or not b:
@@ -179,13 +180,7 @@ def _np_numbers_match(expected: str, found: str) -> bool:
         return True
     forms_a = _np_canonical_forms(a)
     forms_b = _np_canonical_forms(b)
-    if forms_a and forms_b and forms_a & forms_b:
-        return True
-    if min(len(a), len(b)) < 13:
-        return False
-    if not (a.startswith(_NP_PREFIXES) or b.startswith(_NP_PREFIXES)):
-        return False
-    return a.startswith(b) or b.startswith(a)
+    return bool(forms_a and forms_b and forms_a & forms_b)
 
 
 def _pick_official_np(typed: str, found: list[str]) -> str:
@@ -1125,6 +1120,50 @@ def apply_ttn_pdf_check(
         "check": check,
         "order": storage.get_order(int(order["id"])) or latest or order,
     }
+
+
+def format_ttn_pdf_reject_message(
+    check: dict[str, Any], *, ttn_number: str = ""
+) -> str:
+    """Замовлення ще не створене: етикетка не збіглась, передачу відхилено."""
+    lines = ["❌ Замовлення не прийнято", ""]
+    ttn_failed = check.get("ttn_ok") is False
+    phone_failed = check.get("phone_ok") is False
+    if ttn_failed and phone_failed:
+        lines.append("Причина: номер ТТН і телефон на етикетці не збігаються з формою.")
+    elif phone_failed and not ttn_failed:
+        lines.append("Причина: телефон одержувача на етикетці не збігається з формою.")
+    else:
+        lines.append("Причина: номер ТТН не збігається з етикеткою PDF.")
+    lines.append("")
+    expected = str(check.get("expected") or ttn_number or "—")
+    found = check.get("found") or []
+    found_s = (
+        ", ".join(str(x) for x in found[:3]) if found else "не знайдено на етикетці"
+    )
+    lines.append(f"Номер у формі: {expected}")
+    lines.append(f"На етикетці: {found_s}")
+    lines.append("")
+    if phone_failed:
+        expected_phone = _format_ua_phone(str(check.get("phone_expected") or ""))
+        phones = check.get("phone_found") or []
+        found_phone = (
+            ", ".join(_format_ua_phone(str(x)) for x in phones[:3])
+            if phones
+            else "не знайдено на етикетці"
+        )
+        lines.append(f"Телефон у формі: {expected_phone}")
+        lines.append(f"Телефон одержувача на етикетці: {found_phone}")
+        lines.append("")
+    detail = str(check.get("message") or "").strip()
+    if detail and detail not in {"OK"}:
+        lines.append(detail)
+        lines.append("")
+    lines.append(
+        "Виправте номер ТТН або прикріпіть правильний PDF 100×100 "
+        "і надішліть замовлення ще раз."
+    )
+    return "\n".join(lines)
 
 
 def format_ttn_pdf_mismatch_message(order: dict[str, Any], check: dict[str, Any]) -> str:

@@ -1852,6 +1852,54 @@ def create_web_app(
         lines.append("Деталі — у вкладці «Історія замовлень» Mini App.")
         return "\n".join(lines)
 
+    async def _reject_if_own_ttn_pdf_mismatch(
+        *,
+        dropper,
+        pdf_b64: str,
+        ttn_number: str,
+        carrier: str,
+        filename: str,
+        phone: str,
+    ) -> None:
+        from bot.ttn_pdf_verify import (
+            decode_pdf_base64,
+            format_ttn_pdf_reject_message,
+            verify_ttn_pdf,
+        )
+
+        try:
+            pdf_bytes = decode_pdf_base64(pdf_b64)
+            check = verify_ttn_pdf(
+                pdf_bytes=pdf_bytes,
+                ttn_number=ttn_number,
+                carrier=carrier,
+                filename=filename,
+                phone=phone,
+            )
+        except ValueError as exc:
+            check = {
+                "ok": False,
+                "ttn_ok": False,
+                "expected": ttn_number,
+                "found": [],
+                "message": str(exc),
+            }
+        if check.get("ok"):
+            return
+        try:
+            await _notify(
+                dropper.chat_id,
+                format_ttn_pdf_reject_message(check, ttn_number=ttn_number),
+            )
+        except Exception:
+            logger.exception(
+                "notify ttn pdf reject failed chat=%s", dropper.chat_id
+            )
+        detail = str(check.get("message") or "").strip() or (
+            "Замовлення не прийнято: номер ТТН не збігається з етикеткою PDF."
+        )
+        raise HTTPException(status_code=400, detail=detail)
+
     @app.post("/api/orders")
     async def create_order(payload: OrderCreateRequest) -> dict:
         dropper = storage.get_dropper_by_chat(payload.chat_id)
@@ -1875,6 +1923,16 @@ def create_web_app(
             ttn_status = "provided"
         else:
             ttn_status = "pending_create"
+
+        if own_ttn:
+            await _reject_if_own_ttn_pdf_mismatch(
+                dropper=dropper,
+                pdf_b64=str(getattr(payload, "ttn_pdf_base64", None) or "").strip(),
+                ttn_number=ttn_number,
+                carrier=carrier,
+                filename=str(payload.ttn_pdf_name or ""),
+                phone=str(payload.phone or ""),
+            )
 
         safe_cart = []
         for item in payload.cart:
@@ -2052,15 +2110,12 @@ def create_web_app(
                     "NP fulfill after order %s failed", order.get("order_number")
                 )
 
-        # Після прийняття/розноски: звірка PDF ↔ номер (не блокує створення)
+        # Звірка вже пройшла до створення; тут лише прапорці + Drive.
         if own_ttn:
             pdf_b64 = str(getattr(payload, "ttn_pdf_base64", None) or "").strip()
             if pdf_b64:
                 try:
-                    from bot.ttn_pdf_verify import (
-                        apply_ttn_pdf_check,
-                        format_ttn_pdf_mismatch_message,
-                    )
+                    from bot.ttn_pdf_verify import apply_ttn_pdf_check
 
                     applied = apply_ttn_pdf_check(
                         storage,
@@ -2071,26 +2126,12 @@ def create_web_app(
                         filename=str(getattr(payload, "ttn_pdf_name", None) or ""),
                     )
                     order = applied.get("order") or order
-                    if not applied.get("ok"):
-                        try:
-                            await _notify(
-                                dropper.chat_id,
-                                format_ttn_pdf_mismatch_message(
-                                    order, applied.get("check") or {}
-                                ),
-                            )
-                        except Exception:
-                            logger.exception(
-                                "notify ttn pdf mismatch failed %s",
-                                order.get("order_number"),
-                            )
                 except Exception:
                     logger.exception(
-                        "ttn pdf check after order %s failed",
+                        "ttn pdf flags after order %s failed",
                         order.get("order_number"),
                     )
-                # Зберегти PDF на Google Drive (навіть якщо звірка з номером не збіглась —
-                # комірник зможе надрукувати; hold уже виставлено вище)
+                # PDF уже звірений до створення — зберігаємо етикетку на Drive.
                 try:
                     from bot.ttn_drive import decode_pdf_base64, persist_order_ttn_pdf
 
@@ -4341,6 +4382,20 @@ def create_web_app(
 
         _require_warehouse(chat_id=chat_id, user_id=user_id, username=username)
         result = mark_packing_queue_ready_to_ship(
+            storage, actor_user_id=user_id
+        )
+        return {"ok": True, **result}
+
+    @app.post("/api/warehouse/queue/back-to-packing-all")
+    async def warehouse_mark_all_back_to_packing(
+        chat_id: str = Query("", max_length=64),
+        user_id: str = Query("", max_length=64),
+        username: str = Query("", max_length=64),
+    ) -> dict:
+        from bot.warehouse import mark_ready_queue_back_to_packing
+
+        _require_warehouse(chat_id=chat_id, user_id=user_id, username=username)
+        result = mark_ready_queue_back_to_packing(
             storage, actor_user_id=user_id
         )
         return {"ok": True, **result}

@@ -978,6 +978,7 @@ def append_order_rows(
             for i, row_num in enumerate(written)
         ],
     )
+    paint_multi_item_ttn_cells(ws, _multi_item_ttn_flags(written, rows))
     paint_settlement_q_cells(
         ws,
         [
@@ -1304,6 +1305,9 @@ def restore_blanked_order_rows(
                     for i, row_num in enumerate(prefix)
                 ],
             )
+            paint_multi_item_ttn_cells(
+                ws, _multi_item_ttn_flags(prefix, prefix_rows)
+            )
             paint_status_n_cells(
                 ws,
                 [
@@ -1317,6 +1321,10 @@ def restore_blanked_order_rows(
                     (row_num, str(prefix_rows[i][16] if len(prefix_rows[i]) > 16 else ""))
                     for i, row_num in enumerate(prefix)
                 ],
+            )
+        if take:
+            paint_multi_item_ttn_cells(
+                ws, [(row_num, len(built) > 1) for row_num in take]
             )
         logger.info(
             "orders sheet restore deleted order=%s rows=%s",
@@ -1539,6 +1547,105 @@ def paint_qty_highlight_cells(
         logger.exception("failed to paint qty column H")
 
 
+# Голубий для комірки ТТН, коли в одному номері замовлення кілька товарів.
+_TTN_MULTI_BLUE = (0.643, 0.784, 0.941)
+_TTN_MULTI_WHITE = (1.0, 1.0, 1.0)
+
+
+def _multi_item_ttn_flags(
+    row_numbers: list[int], rows: list[list[Any]]
+) -> list[tuple[int, bool]]:
+    """True, якщо цей рядок входить у замовлення з більш ніж одним товаром."""
+    counts: dict[str, int] = {}
+    keys: list[str] = []
+    for row in rows:
+        key = str(row[1] if len(row) > 1 else "").strip()
+        keys.append(key)
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+    flags: list[tuple[int, bool]] = []
+    for row_num, key in zip(row_numbers, keys):
+        flags.append((row_num, bool(key) and counts.get(key, 0) > 1))
+    return flags
+
+
+def paint_multi_item_ttn_cells(
+    ws: gspread.Worksheet, row_flags: list[tuple[int, bool]]
+) -> None:
+    """Залити «ТТН» (M) голубим, якщо в замовленні більше одного товару."""
+    blue: list[int] = []
+    white: list[int] = []
+    for row_num, multi in row_flags:
+        try:
+            n = int(row_num)
+        except (TypeError, ValueError):
+            continue
+        if n < 2:
+            continue
+        if multi:
+            blue.append(n)
+        else:
+            white.append(n)
+    requests: list[dict[str, Any]] = []
+    for (red, green, blue_c), rows in (
+        (_TTN_MULTI_BLUE, blue),
+        (_TTN_MULTI_WHITE, white),
+    ):
+        for start, end in _consecutive_row_spans(rows):
+            requests.append(
+                {
+                    "repeatCell": {
+                        "range": {
+                            "sheetId": ws.id,
+                            "startRowIndex": start - 1,
+                            "endRowIndex": end,
+                            "startColumnIndex": COL_TTN - 1,
+                            "endColumnIndex": COL_TTN,
+                        },
+                        "cell": {
+                            "userEnteredFormat": {
+                                "backgroundColor": {
+                                    "red": red,
+                                    "green": green,
+                                    "blue": blue_c,
+                                }
+                            }
+                        },
+                        "fields": "userEnteredFormat.backgroundColor",
+                    }
+                }
+            )
+    if not requests:
+        return
+    try:
+        chunk = 80
+        for i in range(0, len(requests), chunk):
+            ws.spreadsheet.batch_update({"requests": requests[i : i + chunk]})
+    except Exception:
+        logger.exception("failed to paint multi-item TTN column M")
+
+
+def paint_multi_item_ttn_from_sheet(ws: gspread.Worksheet) -> int:
+    """Підсвітити ТТН у вже записаних замовленнях з кількома товарами."""
+    values = ws.get_all_values()
+    groups: dict[str, list[int]] = {}
+    for idx, row in enumerate(values[1:], start=2):
+        if is_day_separator_row_values(row):
+            continue
+        order_no = str(row[1] if len(row) > 1 else "").strip()
+        if not order_no:
+            continue
+        groups.setdefault(order_no, []).append(idx)
+    flags = [
+        (row_num, True)
+        for rows in groups.values()
+        if len(rows) > 1
+        for row_num in rows
+    ]
+    paint_multi_item_ttn_cells(ws, flags)
+    return len(flags)
+
+
 def settlement_q_fill_rgb(text: str) -> tuple[float, float, float]:
     if str(text or "").strip().upper() == SETTLEMENT_ARCHIVED_LABEL:
         return (
@@ -1658,6 +1765,8 @@ def update_rows_values(
         qty_pairs.append((row_num, values[7] if len(values) > 7 else 1))
     qty_pairs.extend((row_num, 0) for row_num in leftover)
     paint_qty_highlight_cells(ws, qty_pairs)
+    paint_multi_item_ttn_cells(ws, _multi_item_ttn_flags(safe_rows, rows))
+    paint_multi_item_ttn_cells(ws, [(row_num, False) for row_num in leftover])
     paint_settlement_q_cells(
         ws,
         [
@@ -1743,9 +1852,14 @@ def replace_order_rows(
                 value_input_option="USER_ENTERED",
             )
             paint_qty_highlight_cells(ws, [(n, 0) for n in leftover])
+            paint_multi_item_ttn_cells(ws, [(n, False) for n in leftover])
             paint_settlement_q_cells(ws, [(n, "") for n in leftover])
     if len(patched) > keep:
         written.extend(append_order_rows(ws, patched[keep:]))
+    if written:
+        paint_multi_item_ttn_cells(
+            ws, [(row_num, len(patched) > 1) for row_num in written]
+        )
     return written
 
 

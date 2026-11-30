@@ -1491,6 +1491,67 @@ def mark_order_back_to_packing(
     return storage.get_order(sqlite_id) or order
 
 
+def mark_ready_queue_back_to_packing(
+    storage: AppStorage,
+    *,
+    actor_user_id: str = "",
+) -> dict[str, Any]:
+    """Усі замовлення з черги «На відправлення» → «На пакування»."""
+    items = list_warehouse_queue(storage, stage=STAGE_READY, limit=500)
+    stages = _load_sheet_stages(storage)
+    moved_sheet: list[str] = []
+    moved_sqlite: list[str] = []
+    errors: list[dict[str, str]] = []
+    for order in items:
+        oid = order.get("id")
+        sheet_no = parse_sheet_order_id(oid)
+        if sheet_no:
+            stages[sheet_no] = STAGE_PACKING
+            moved_sheet.append(sheet_no)
+            continue
+        try:
+            sqlite_id = int(oid)
+        except (TypeError, ValueError):
+            errors.append({"id": str(oid or ""), "error": "замовлення не знайдено"})
+            continue
+        try:
+            current = storage.get_order(sqlite_id)
+            if not current:
+                errors.append({"id": str(oid), "error": "замовлення не знайдено"})
+                continue
+            storage.set_order_warehouse_stage(sqlite_id, STAGE_PACKING)
+            storage.merge_order_payload(
+                sqlite_id, {"warehouse_stage": STAGE_PACKING}
+            )
+            storage.add_order_change(
+                order_id=sqlite_id,
+                order_number=str(current.get("order_number") or ""),
+                actor_role="warehouse",
+                actor_user_id=str(actor_user_id or ""),
+                actor_label="Комірник",
+                change_type="status",
+                summary="Повернено на пакування",
+                diff=[
+                    {
+                        "field": "warehouse_stage",
+                        "old": STAGE_READY,
+                        "new": STAGE_PACKING,
+                    }
+                ],
+            )
+            moved_sqlite.append(str(oid))
+        except Exception as exc:
+            errors.append({"id": str(oid), "error": str(exc)})
+    if moved_sheet:
+        _save_sheet_stages(storage, stages)
+    return {
+        "count": len(moved_sheet) + len(moved_sqlite),
+        "moved_sheet": len(moved_sheet),
+        "moved_sqlite": len(moved_sqlite),
+        "errors": errors,
+    }
+
+
 def mark_next_ship_orders_to_packing(
     storage: AppStorage,
     order_ids: list[Any],

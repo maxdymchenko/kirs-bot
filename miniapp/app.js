@@ -157,6 +157,9 @@
     warehouseShippingList: document.getElementById("warehouseShippingList"),
     warehousePrintBtn: document.getElementById("warehousePrintBtn"),
     warehouseDismissBtn: document.getElementById("warehouseDismissBtn"),
+    warehouseBackAllToPackingBtn: document.getElementById(
+      "warehouseBackAllToPackingBtn"
+    ),
     warehouseSelectAllBtn: document.getElementById("warehouseSelectAllBtn"),
     warehouseDeselectAllBtn: document.getElementById("warehouseDeselectAllBtn"),
     warehouseShippingSelectedCount: document.getElementById(
@@ -8784,6 +8787,9 @@ ${
     const n = selected.length;
     if (els.warehousePrintBtn) els.warehousePrintBtn.disabled = n === 0;
     if (els.warehouseDismissBtn) els.warehouseDismissBtn.disabled = n === 0;
+    if (els.warehouseBackAllToPackingBtn) {
+      els.warehouseBackAllToPackingBtn.disabled = warehouseShippingItems.length === 0;
+    }
     if (els.warehouseShippingSelectedCount) {
       els.warehouseShippingSelectedCount.textContent = `Вибрано: ${n}`;
     }
@@ -9272,6 +9278,55 @@ ${
       renderWarehouseShippingList();
     }
   });
+
+  if (els.warehouseBackAllToPackingBtn) {
+    els.warehouseBackAllToPackingBtn.addEventListener("click", async () => {
+      const n = warehouseShippingItems.length;
+      if (!n) {
+        showToast("Немає замовлень на відправлення");
+        return;
+      }
+      const filterOn =
+        warehouseShippingCarrierFilter !== "all" ||
+        warehouseShippingOwnerFilter !== "all";
+      const label =
+        n === 1
+          ? "Повернути це замовлення на пакування?"
+          : `Повернути всі замовлення з «На відправлення» на пакування (${n})?`;
+      const note = filterOn
+        ? "\nФільтри на екрані не враховуються — підуть усі з вкладки."
+        : "";
+      if (!window.confirm(label + note)) return;
+      els.warehouseBackAllToPackingBtn.disabled = true;
+      try {
+        const response = await fetch(
+          `/api/warehouse/queue/back-to-packing-all?${warehouseAuthParams()}`,
+          { method: "POST" }
+        );
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || "Помилка");
+        const moved = Number(data.count || 0);
+        const errN = (data.errors || []).length;
+        if (moved) {
+          showToast(
+            moved === 1
+              ? "Повернено 1 замовлення на пакування"
+              : `Повернено ${moved} замовлень на пакування`
+          );
+        } else {
+          showToast(
+            (data.errors && data.errors[0] && data.errors[0].error) ||
+              "Нічого не переміщено"
+          );
+        }
+        if (errN && moved) showToast(`Частину не вдалося: ${errN}`);
+        await loadWarehouseQueue("ready_to_ship");
+      } catch (error) {
+        showToast(error.message || "Помилка");
+        syncWarehousePrintButton();
+      }
+    });
+  }
 
   if (els.warehouseDismissBtn) {
     els.warehouseDismissBtn.addEventListener("click", async () => {
