@@ -150,52 +150,25 @@ def normalize_waybill(value: str, carrier: str = "") -> str:
     return digits
 
 
-def _np_canonical_forms(digits: str) -> set[str]:
-    """14-значні варіанти НП: як є, перші/останні 14, або без однієї зайвої цифри."""
+def _np_label_number(digits: str) -> bool:
+    """Окремий номер ЕН на етикетці: рівно 14 цифр, не фрагмент довшого."""
     raw = _digits_only(digits)
-    out: set[str] = set()
-    if _looks_like_np_en(raw):
-        out.add(raw)
-    if len(raw) > 14 and raw.startswith(_NP_PREFIXES):
-        head, tail = raw[:14], raw[-14:]
-        if _looks_like_np_en(head):
-            out.add(head)
-        if _looks_like_np_en(tail):
-            out.add(tail)
-        if len(raw) == 15:
-            for i in range(15):
-                cand = raw[:i] + raw[i + 1 :]
-                if _looks_like_np_en(cand):
-                    out.add(cand)
-    return out
+    return len(raw) == 14 and _looks_like_np_en(raw)
 
 
 def _np_numbers_match(expected: str, found: str) -> bool:
-    """Кожна цифра має збігатися. Префікс 13 vs 14 не вважаємо збігом."""
+    """Усі 14 цифр мають збігатися. Кусок довшого номера — ні."""
     a = _digits_only(expected)
     b = _digits_only(found)
-    if not a or not b:
-        return False
-    if a == b:
-        return True
-    forms_a = _np_canonical_forms(a)
-    forms_b = _np_canonical_forms(b)
-    return bool(forms_a and forms_b and forms_a & forms_b)
+    return _np_label_number(a) and a == b
 
 
 def _pick_official_np(typed: str, found: list[str]) -> str:
-    typed_forms = _np_canonical_forms(typed)
+    wanted = _digits_only(typed)
     for item in found:
-        inter = typed_forms & _np_canonical_forms(item)
-        fourteens = [x for x in inter if len(x) == 14]
-        if fourteens:
-            return fourteens[0]
-        if inter:
-            return next(iter(inter))
-    for cand in typed_forms:
-        if len(cand) == 14:
-            return cand
-    return _digits_only(typed)
+        if _digits_only(item) == wanted:
+            return wanted
+    return wanted
 
 
 def _add_unique(found: list[str], seen: set[str], value: str) -> None:
@@ -207,26 +180,16 @@ def _add_unique(found: list[str], seen: set[str], value: str) -> None:
 
 
 def _collect_np_from_text(text: str, found: list[str], seen: set[str]) -> None:
+    """Лише окремий номер з 14 цифр. Шматок довшого числа не беремо."""
     for m in _NP_GROUPED_RE.finditer(text):
         digits = _digits_only(m.group(1))
-        if _looks_like_np_en(digits):
-            _add_unique(found, seen, digits[:14] if len(digits) > 14 else digits)
+        if _np_label_number(digits):
+            _add_unique(found, seen, digits)
     compact = re.sub(r"(?<=\d)[\s\-]+(?=\d)", "", text)
     for m in _NP_COMPACT_RE.finditer(compact):
         digits = m.group(1)
-        if _looks_like_np_en(digits):
+        if _np_label_number(digits):
             _add_unique(found, seen, digits)
-    for m in re.finditer(r"(?<!\d)(\d{15,18})(?!\d)", compact):
-        digits = m.group(1)
-        head = digits[:14]
-        if digits.startswith(_NP_PREFIXES) and _looks_like_np_en(head):
-            _add_unique(found, seen, head)
-    for prefix in _NP_PREFIXES:
-        need = 14 - len(prefix)
-        for m in re.finditer(rf"({re.escape(prefix)}\d{{{need}}})", compact):
-            digits = m.group(1)
-            if _looks_like_np_en(digits):
-                _add_unique(found, seen, digits)
 
 
 def _collect_np_from_filename(name: str, found: list[str], seen: set[str]) -> None:
@@ -235,10 +198,8 @@ def _collect_np_from_filename(name: str, found: list[str], seen: set[str]) -> No
         return
     _collect_np_from_text(raw, found, seen)
     digits = _digits_only(raw)
-    if len(digits) >= 14 and digits.startswith(_NP_PREFIXES):
-        head = digits[:14]
-        if _looks_like_np_en(head):
-            _add_unique(found, seen, head)
+    if _np_label_number(digits):
+        _add_unique(found, seen, digits)
 
 
 def pdf_has_meest_mark(pdf_bytes: bytes | None) -> bool:
@@ -702,13 +663,13 @@ def verify_ttn_pdf(
         )
 
     typed = _digits_only(ttn_number)
-    if len(typed) < 13:
+    if not _np_label_number(typed):
         return {
             "ok": False,
             "expected": typed,
             "found": [],
             "official": "",
-            "message": "Вкажіть коректний номер накладної",
+            "message": "Вкажіть коректний номер накладної Нової Пошти (14 цифр)",
         }
     if not str(label_text or "").strip():
         unread["expected"] = typed
