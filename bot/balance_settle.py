@@ -226,10 +226,20 @@ def pending_referral_amount(
     )
 
 
+REFERRAL_BALANCE_ENTRY_TYPES = frozenset(
+    {
+        "referral_credit",
+        "referral_reversal",
+        "referral_manual_credit",
+        "referral_manual_debit",
+    }
+)
+
+
 def referral_earned_from_rows(rows: list[dict[str, Any]]) -> float:
     total = 0.0
     for row in rows:
-        if str(row.get("entry_type") or "") in {"referral_credit", "referral_reversal"}:
+        if str(row.get("entry_type") or "") in REFERRAL_BALANCE_ENTRY_TYPES:
             total += float(row.get("amount") or 0)
     return round(total, 2)
 

@@ -1271,6 +1271,13 @@ class AppStorage:
             d.id: self.list_ledger(d.id, entry_type="referral_reversal", limit=500)
             for d in droppers
         }
+        referral_manual_map = {
+            d.id: (
+                self.list_ledger(d.id, entry_type="referral_manual_credit", limit=500)
+                + self.list_ledger(d.id, entry_type="referral_manual_debit", limit=500)
+            )
+            for d in droppers
+        }
         posted_by_ref = {
             d.id: {
                 str(x.get("related_order_id") or "")
@@ -1299,7 +1306,9 @@ class AppStorage:
         for d in droppers:
             bal = self.get_balance(d.id)
             referral_earned = referral_earned_from_rows(
-                list(credits_map.get(d.id, [])) + list(reversals_map.get(d.id, []))
+                list(credits_map.get(d.id, []))
+                + list(reversals_map.get(d.id, []))
+                + list(referral_manual_map.get(d.id, []))
             )
             referral_pending = round(float(pending_by_ref.get(d.id) or 0), 2)
             orders = orders_map.get(d.id, [])

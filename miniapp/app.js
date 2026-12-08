@@ -6467,6 +6467,8 @@ ${
     if (key === "return_delivery_debit") return "Доставка при відмові/поверненні";
     if (key === "return_goods_credit") return "Повернення товару";
     if (key === "referral_reversal") return "Сторно рефералу";
+    if (key === "referral_manual_credit") return "Ручне нарахування реферального балансу";
+    if (key === "referral_manual_debit") return "Ручне списання реферального балансу";
     if (key === "manual_credit") return "Ручне нарахування";
     if (key === "manual_debit") return "Ручне списання";
     return key || "Операція";
@@ -6475,7 +6477,8 @@ ${
   function renderLedgerRow(r) {
     const title = r.title || ledgerTypeLabel(r.entry_type);
     const typeLabel = ledgerTypeLabel(r.entry_type);
-    const orderNo = String(r.related_order_id || "").trim();
+    const orderRaw = String(r.related_order_id || "").trim();
+    const orderNo = orderRaw.startsWith("manual-") ? "" : orderRaw;
     const sourceName = String(r.related_dropper_name || "").trim();
     const when = formatOrderDate(r.created_at) || r.created_at || "";
     const details = [];
@@ -6533,7 +6536,8 @@ ${
           ? data.referral_conditional_total
           : refTotal + refPending
       );
-      if (programOn) {
+      const showReferral = programOn || Math.abs(refTotal) > 0.009;
+      if (showReferral) {
         els.balanceHero.innerHTML =
           renderBalanceHeroCard(
             "Баланс замовлень",
@@ -7552,7 +7556,8 @@ ${
                   ? row.referral_conditional_total
                   : refBal + refPending
               );
-              const showRef = Boolean(d.referral_program_enabled);
+              const referralManual = isDaryaDmitrievna(d);
+              const showRef = Boolean(d.referral_program_enabled) || referralManual;
               return `
             <article class="owner-card is-collapsed" data-balance-chat="${escapeHtml(
               d.chat_id || ""
@@ -7602,12 +7607,22 @@ ${
                 <span class="owner-card-chevron" aria-hidden="true"></span>
               </button>
               <div class="owner-balance-actions">
-                <button type="button" class="btn secondary" data-balance-adjust="credit" data-chat="${escapeHtml(
+                <button type="button" class="btn secondary" data-balance-adjust="credit" data-wallet="orders" data-chat="${escapeHtml(
                   d.chat_id || ""
                 )}">Ручне нарахування</button>
-                <button type="button" class="btn secondary" data-balance-adjust="debit" data-chat="${escapeHtml(
+                <button type="button" class="btn secondary" data-balance-adjust="debit" data-wallet="orders" data-chat="${escapeHtml(
                   d.chat_id || ""
                 )}">Списання</button>
+                ${
+                  referralManual
+                    ? `<button type="button" class="btn secondary" data-balance-adjust="credit" data-wallet="referral" data-chat="${escapeHtml(
+                        d.chat_id || ""
+                      )}">Реф. нарахування</button>
+                <button type="button" class="btn secondary" data-balance-adjust="debit" data-wallet="referral" data-chat="${escapeHtml(
+                  d.chat_id || ""
+                )}">Реф. списання</button>`
+                    : ""
+                }
               </div>
               <div class="owner-balance-adjust-form hidden" data-balance-adjust-form>
                 <div class="meta" data-adjust-title></div>
@@ -7636,17 +7651,20 @@ ${
       if (els.ownerReferralHistory) {
         els.ownerReferralHistory.innerHTML = history.length
           ? history
-              .map(
-                (r) => `
+              .map((r) => {
+                const source = String(r.source_name || "").trim();
+                const who = source || String(r.title || "").trim();
+                const whoLabel = source ? `від ${who}` : who;
+                return `
             <article class="owner-card">
               <div class="owner-card-title">${escapeHtml(r.beneficiary_name || "")}</div>
-              <div class="meta">${formatLedgerAmount(r.amount)} · від ${escapeHtml(
-                  r.source_name || "—"
-                )}</div>
+              <div class="meta">${formatLedgerAmount(r.amount)}${
+                  whoLabel ? ` · ${escapeHtml(whoLabel)}` : ""
+                }</div>
               <div class="meta-soft">${escapeHtml(r.note || "")}</div>
               <div class="meta-soft">${escapeHtml(r.created_at || "")}</div>
-            </article>`
-              )
+            </article>`;
+              })
               .join("")
           : "";
       }
@@ -7905,6 +7923,21 @@ ${
   }
 
   let ownerDroppersCache = [];
+
+  function isDaryaDmitrievna(d) {
+    const blob = [d && d.company_name, d && d.owner_title, d && d.contact_name]
+      .map((part) =>
+        String(part || "")
+          .toLowerCase()
+          .replace(/ё/g, "е")
+          .replace(/['’ʼ`]/g, "")
+          .replace(/[^0-9a-zа-яіїєґ]+/gi, " ")
+      )
+      .join(" ");
+    const first = ["дарья", "даря", "дария", "дарія"].some((name) => blob.includes(name));
+    const patronymic = ["дмитриевна", "дмитрівна"].some((name) => blob.includes(name));
+    return first && patronymic;
+  }
 
   function dropperDisplayName(d) {
     if (!d) return "";
@@ -9942,14 +9975,21 @@ ${
         const form = card?.querySelector("[data-balance-adjust-form]");
         if (!card || !form) return;
         const direction = adjustBtn.getAttribute("data-balance-adjust") || "credit";
+        const wallet = adjustBtn.getAttribute("data-wallet") || "orders";
         form.dataset.direction = direction;
+        form.dataset.wallet = wallet;
         form.dataset.chat = adjustBtn.getAttribute("data-chat") || "";
         const title = form.querySelector("[data-adjust-title]");
         if (title) {
-          title.textContent =
-            direction === "debit"
-              ? "Списання з балансу (борг / коригування −)"
-              : "Ручне нарахування (оплата / коригування +)";
+          if (wallet === "referral" && direction === "debit") {
+            title.textContent = "Списання з реферального балансу";
+          } else if (wallet === "referral") {
+            title.textContent = "Нарахування на реферальний баланс";
+          } else if (direction === "debit") {
+            title.textContent = "Списання з балансу (борг / коригування −)";
+          } else {
+            title.textContent = "Ручне нарахування (оплата / коригування +)";
+          }
         }
         const amountInput = form.querySelector("[data-adjust-amount]");
         const noteInput = form.querySelector("[data-adjust-note]");
@@ -9995,6 +10035,7 @@ ${
     if (!form) return;
     const chatId = form.dataset.chat || card.getAttribute("data-balance-chat") || "";
     const direction = form.dataset.direction || "credit";
+    const wallet = form.dataset.wallet || "orders";
     const amountInput = form.querySelector("[data-adjust-amount]");
     const noteInput = form.querySelector("[data-adjust-note]");
     const amount = Number(amountInput?.value || 0);
@@ -10016,6 +10057,7 @@ ${
           body: JSON.stringify({
             ...ownerAuthBody(),
             direction,
+            wallet,
             amount,
             note: (noteInput?.value || "").trim(),
           }),
@@ -10025,10 +10067,15 @@ ${
       if (!response.ok) {
         throw new Error(typeof data.detail === "string" ? data.detail : "Помилка");
       }
+      const referralWallet = wallet === "referral";
       showToast(
         direction === "debit"
-          ? `Списано ${formatMoney(amount)}`
-          : `Нараховано ${formatMoney(amount)}`
+          ? referralWallet
+            ? `З реферального балансу списано ${formatMoney(amount)}`
+            : `Списано ${formatMoney(amount)}`
+          : referralWallet
+            ? `На реферальний баланс нараховано ${formatMoney(amount)}`
+            : `Нараховано ${formatMoney(amount)}`
       );
       form.classList.add("hidden");
       await renderOwnerBalances();

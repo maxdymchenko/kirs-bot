@@ -33,6 +33,30 @@ def _norm_tg_username(raw: str) -> str:
     return value.strip()
 
 
+_DARYA_FIRST_NAMES = ("дарья", "даря", "дария", "дарія")
+_DARYA_PATRONYMICS = ("дмитриевна", "дмитрівна")
+
+
+def _fold_person_name(value: str) -> str:
+    text = str(value or "").casefold().replace("ё", "е")
+    for mark in ("'", "’", "ʼ", "`"):
+        text = text.replace(mark, "")
+    return re.sub(r"[^0-9a-zа-яіїєґ]+", " ", text)
+
+
+def _dropper_is_darya_dmitrievna(dropper: object) -> bool:
+    """Ручний реферальний баланс — лише цей дроппер, за ім'ям у картці."""
+    blob = _fold_person_name(
+        " ".join(
+            str(getattr(dropper, field, "") or "")
+            for field in ("company_name", "owner_title", "contact_name")
+        )
+    )
+    return any(name in blob for name in _DARYA_FIRST_NAMES) and any(
+        patronymic in blob for patronymic in _DARYA_PATRONYMICS
+    )
+
+
 def _own_ttn_carrier_and_number(carrier_raw: str, ttn_raw: str) -> tuple[str, str]:
     """Канонічний перевізник і номер власної ТТН. ValueError — текст для дроппера."""
     from bot.ukrposhta_tracking import is_ukrposhta_carrier, take_ukrposhta_number
@@ -203,6 +227,7 @@ class OwnerBalanceAdjustRequest(BaseModel):
     direction: str = Field(..., min_length=5, max_length=16)
     amount: float = Field(..., gt=0, le=10_000_000)
     note: str = Field("", max_length=500)
+    wallet: str = Field("orders", max_length=16)
 
 
 class OwnerOrdersArchiveRequest(BaseModel):
@@ -946,10 +971,12 @@ def create_web_app(
             raise HTTPException(status_code=404, detail="Дроппера не знайдено")
         ledger_all = storage.list_ledger(dropper.id, limit=5000)
         ledger = ledger_all[:200]
+        from bot.balance_settle import REFERRAL_BALANCE_ENTRY_TYPES
+
         referral_rows = [
             x
             for x in ledger_all
-            if x["entry_type"] in {"referral_credit", "referral_reversal"}
+            if x["entry_type"] in REFERRAL_BALANCE_ENTRY_TYPES
         ]
         credited_total = round(sum(x["amount"] for x in ledger_all if x["amount"] > 0), 2)
         debited_total = round(
@@ -963,8 +990,22 @@ def create_web_app(
             split_displayed_balances,
         )
 
-        referral_earned_total = (
-            referral_earned_from_rows(referral_rows) if program_on else 0.0
+        auto_referral_rows = [
+            x
+            for x in referral_rows
+            if x["entry_type"] in {"referral_credit", "referral_reversal"}
+        ]
+        manual_referral_rows = [
+            x
+            for x in referral_rows
+            if x["entry_type"] in {"referral_manual_credit", "referral_manual_debit"}
+        ]
+        # Ручні реферальні проводки лишаються на реферальному балансі,
+        # навіть якщо програма вимкнена. Інакше сума з’їхала б у баланс замовлень.
+        referral_earned_total = referral_earned_from_rows(
+            (auto_referral_rows + manual_referral_rows)
+            if program_on
+            else manual_referral_rows
         )
         posted_ref_orders = {
             str(x.get("related_order_id") or "")
@@ -998,7 +1039,10 @@ def create_web_app(
                 "referral_reversal",
             }:
                 item["entry_type"] = (
-                    "manual_debit" if item.get("entry_type") == "referral_reversal" else "manual_credit"
+                    "manual_debit"
+                    if item.get("entry_type")
+                    in {"referral_reversal", "referral_manual_debit"}
+                    else "manual_credit"
                 )
                 item["title"] = (
                     "Списання" if item["entry_type"] == "manual_debit" else "Нарахування"
@@ -1124,7 +1168,17 @@ def create_web_app(
     ) -> dict:
         _require_owner(owner_chat_id, owner_user_id)
         items = storage.list_dropper_balances()
-        referral_history = storage.list_ledger(entry_type="referral_credit", limit=100)
+        referral_history = []
+        for entry_type in (
+            "referral_credit",
+            "referral_manual_credit",
+            "referral_manual_debit",
+        ):
+            referral_history.extend(
+                storage.list_ledger(entry_type=entry_type, limit=100)
+            )
+        referral_history.sort(key=lambda row: int(row.get("id") or 0), reverse=True)
+        referral_history = referral_history[:100]
         # збагачуємо іменами
         enriched = []
         for row in referral_history:
@@ -1169,12 +1223,36 @@ def create_web_app(
                 status_code=400,
                 detail="direction: credit або debit",
             )
+        wallet = str(payload.wallet or "orders").strip().lower()
+        if wallet not in {"orders", "referral"}:
+            raise HTTPException(
+                status_code=400,
+                detail="wallet: orders або referral",
+            )
+        if wallet == "referral" and not _dropper_is_darya_dmitrievna(dropper):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Ручне коригування реферального балансу доступне "
+                    "лише для Дарії Дмитрівни"
+                ),
+            )
         amount_abs = round(abs(float(payload.amount)), 2)
         if amount_abs <= 0:
             raise HTTPException(status_code=400, detail="Сума має бути більшою за 0")
 
         note = str(payload.note or "").strip()
-        if direction == "credit":
+        if wallet == "referral" and direction == "credit":
+            signed = amount_abs
+            entry_type = "referral_manual_credit"
+            title = "Ручне нарахування реферального балансу"
+            default_note = "Нарахування реферального балансу від власника"
+        elif wallet == "referral":
+            signed = -amount_abs
+            entry_type = "referral_manual_debit"
+            title = "Ручне списання реферального балансу"
+            default_note = "Списання реферального балансу від власника"
+        elif direction == "credit":
             signed = amount_abs
             entry_type = "manual_credit"
             title = "Ручне нарахування"
