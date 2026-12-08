@@ -179,17 +179,31 @@ def _add_unique(found: list[str], seen: set[str], value: str) -> None:
     found.append(val)
 
 
+def _remember_np_number(found: list[str], seen: set[str], digits: str) -> None:
+    """14 цифр як є, або перші 14, якщо до номера прилипла ще 1–4 цифри."""
+    raw = _digits_only(digits)
+    if _np_label_number(raw):
+        _add_unique(found, seen, raw)
+        return
+    if 15 <= len(raw) <= 18 and raw.startswith(_NP_PREFIXES):
+        head = raw[:14]
+        if _np_label_number(head):
+            _add_unique(found, seen, head)
+
+
 def _collect_np_from_text(text: str, found: list[str], seen: set[str]) -> None:
-    """Лише окремий номер з 14 цифр. Шматок довшого числа не беремо."""
+    """Номер ЕН: окремі 14 цифр або початок трохи довшого числа на етикетці.
+
+    pypdf часто склеює номер із сусідньою цифрою («місць», штрихкод).
+    Середину довгого числа не беремо.
+    """
     for m in _NP_GROUPED_RE.finditer(text):
-        digits = _digits_only(m.group(1))
-        if _np_label_number(digits):
-            _add_unique(found, seen, digits)
+        _remember_np_number(found, seen, _digits_only(m.group(1)))
     compact = re.sub(r"(?<=\d)[\s\-]+(?=\d)", "", text)
     for m in _NP_COMPACT_RE.finditer(compact):
-        digits = m.group(1)
-        if _np_label_number(digits):
-            _add_unique(found, seen, digits)
+        _remember_np_number(found, seen, m.group(1))
+    for m in re.finditer(r"(?<!\d)(\d{15,18})(?!\d)", compact):
+        _remember_np_number(found, seen, m.group(1))
 
 
 def _collect_np_from_filename(name: str, found: list[str], seen: set[str]) -> None:
@@ -676,6 +690,10 @@ def verify_ttn_pdf(
         return _finish_label_check(unread, label_text, phone)
 
     found = _candidates_from_label_text(label_text)
+    compact_label = re.sub(r"(?<=\d)[\s\-]+(?=\d)", "", label_text)
+    if not any(_np_numbers_match(typed, item) for item in found):
+        if re.search(rf"(?<!\d){re.escape(typed)}", compact_label):
+            found.append(typed)
     if not found:
         return _finish_label_check(
             {
