@@ -1617,7 +1617,7 @@ def write_marketplace_order(
         }
     written = append_order_rows(ws, rows, storage=storage)
 
-    # Списання залишків з таблиці наявності для нового замовлення
+    # Колонку F не списуємо: залишки в таблиці лише вручну.
     stock_res = None
     if catalog and hasattr(catalog, "consume_cart_stock"):
         try:

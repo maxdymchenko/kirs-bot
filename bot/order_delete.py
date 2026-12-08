@@ -249,7 +249,8 @@ def owner_restore_order(
         and cart
         and catalog is not None
     ):
-        catalog.consume_cart_stock(cart)
+        # F не списуємо і не блокуємо відновлення через залишок.
+        catalog.consume_cart_stock(cart, allow_insufficient=True)
         storage.merge_order_payload(
             int(order["id"]), {"stock_restored_on_owner_delete": False}
         )

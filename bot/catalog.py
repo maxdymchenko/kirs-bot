@@ -820,21 +820,10 @@ class CatalogService:
         client = self._build_client()
         ws = client.open_by_key(self.spreadsheet_id).sheet1
         variants = self._load_variants_from_sheet(ws, client)
-        kit_updates: list[tuple[int, int]] = []
         if sync_kits:
-            variants, kit_updates = apply_component_stock_to_kits(variants)
-            if kit_updates:
-                try:
-                    self._write_stock_column(ws, kit_updates)
-                    logger.info(
-                        "Наявність комплектів синхронізовано в таблицю: %d рядків",
-                        len(kit_updates),
-                    )
-                except Exception:
-                    logger.exception(
-                        "Не вдалося записати наявність комплектів у Google Sheet "
-                        "(у застосунку вже застосовано)"
-                    )
+            # Колонку F не пишемо: залишки в таблиці лише вручну.
+            # Перерахунок лишається в памʼяті для пошуку і Prom (читаємо F).
+            variants, _kit_updates = apply_component_stock_to_kits(variants)
         self._variants = variants
         self._loaded_at = now
         logger.info("Каталог загружен: %d позиций", len(variants))
@@ -851,53 +840,21 @@ class CatalogService:
         self, cart: list[dict], *, allow_insufficient: bool = False
     ) -> dict:
         """
-        Списати залишки після продажу.
-        Орієнтир — код (+ колір), не Prom/Rozetka ID.
-        199 і 199А одного кольору списуються разом.
-        Комплект → мінус по кожній складовій, потім перерахунок комплектів.
-        Звичайний товар → мінус по рядках артикула + перерахунок комплектів.
+        Колонку F при замовленні не змінюємо — залишки лише вручну (/stock).
+        allow_insufficient=False: тільки читання F і перевірка «немає в наявності».
         """
         items = [x for x in (cart or []) if isinstance(x, dict)]
-        if not items:
-            return {"ok": True, "updated_rows": 0, "items": 0}
+        if not items or allow_insufficient:
+            return {"ok": True, "updated_rows": 0, "items": len(items)}
 
         with self._lock:
             client = self._build_client()
             ws = client.open_by_key(self.spreadsheet_id).sheet1
             variants = self._load_variants_from_sheet(ws, client)
-
-            # Перевірка до списання (якщо не allow_insufficient)
-            if not allow_insufficient:
-                for item in items:
-                    self._check_item_stock(variants, item)
-
-            sheet_updates: list[tuple[int, int]] = []
             for item in items:
-                sheet_updates.extend(
-                    self._consume_item(
-                        variants, item, allow_insufficient=allow_insufficient
-                    )
-                )
-
-            variants, kit_updates = apply_component_stock_to_kits(variants)
-            sheet_updates.extend(kit_updates)
-
-            if sheet_updates:
-                self._write_stock_column(ws, sheet_updates)
-
-            self._variants = variants
-            self._loaded_at = time.time()
-            logger.info(
-                "Списання наявності: items=%d sheet_rows=%d allow_insufficient=%s",
-                len(items),
-                len({r for r, _ in sheet_updates}),
-                allow_insufficient,
-            )
-            return {
-                "ok": True,
-                "updated_rows": len({r for r, _ in sheet_updates}),
-                "items": len(items),
-            }
+                self._check_item_stock(variants, item)
+            logger.info("Перевірка наявності без списання: items=%d", len(items))
+            return {"ok": True, "updated_rows": 0, "items": len(items)}
 
     def _restore_item(
         self, variants: list[ProductVariant], item: dict
@@ -971,43 +928,15 @@ class CatalogService:
         return updates
 
     def restore_cart_stock(self, cart: list[dict]) -> dict:
-        """Повернути залишки після скасування/редагування замовлення."""
+        """Скасування і повернення не змінюють колонку F — залишки лише вручну."""
         items = [x for x in (cart or []) if isinstance(x, dict)]
-        if not items:
-            return {"ok": True, "updated_rows": 0, "items": 0}
-
-        with self._lock:
-            client = self._build_client()
-            ws = client.open_by_key(self.spreadsheet_id).sheet1
-            variants = self._load_variants_from_sheet(ws, client)
-
-            sheet_updates: list[tuple[int, int]] = []
-            for item in items:
-                sheet_updates.extend(self._restore_item(variants, item))
-
-            variants, kit_updates = apply_component_stock_to_kits(variants)
-            sheet_updates.extend(kit_updates)
-
-            if sheet_updates:
-                self._write_stock_column(ws, sheet_updates)
-
-            self._variants = variants
-            self._loaded_at = time.time()
-            logger.info(
-                "Повернення наявності: items=%d sheet_rows=%d",
-                len(items),
-                len({r for r, _ in sheet_updates}),
-            )
-            return {
-                "ok": True,
-                "updated_rows": len({r for r, _ in sheet_updates}),
-                "items": len(items),
-            }
+        return {"ok": True, "updated_rows": 0, "items": len(items)}
 
     def replace_cart_stock(self, old_cart: list[dict], new_cart: list[dict]) -> dict:
-        """Спочатку повернути старий кошик, потім списати новий."""
-        self.restore_cart_stock(old_cart or [])
-        return self.consume_cart_stock(new_cart or [])
+        """Правка замовлення не змінює колонку F — залишки лише вручну."""
+        _ = old_cart
+        items = [x for x in (new_cart or []) if isinstance(x, dict)]
+        return {"ok": True, "updated_rows": 0, "items": len(items)}
 
     def apply_stock_adjustments(
         self, adjustments: list[dict[str, Any]]
@@ -1140,8 +1069,8 @@ class CatalogService:
                 )
 
             if sheet_updates:
-                variants, kit_updates = apply_component_stock_to_kits(variants)
-                sheet_updates.extend(kit_updates)
+                # У лист — лише рядки цієї ручної правки.
+                # Перерахунок дублів, «різні кольори» і комплектів клітинки F не затирає.
                 self._write_stock_column(ws, sheet_updates)
 
             self._variants = variants

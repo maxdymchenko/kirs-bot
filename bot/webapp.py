@@ -1970,7 +1970,7 @@ def create_web_app(
         except Exception:
             logger.exception("cart enrich location/retail failed")
 
-        # Списання наявності до створення замовлення (комплект → складові)
+        # Лише читання F: замовлення не списує наявність у таблиці.
         try:
             catalog.consume_cart_stock(safe_cart)
         except InsufficientStockError as exc:
@@ -3354,7 +3354,6 @@ def create_web_app(
         text = (
             f"❌ Замовлення видалено власником\n"
             f"Номер: {(saved or order).get('order_number')}\n"
-            f"Наявність повернуто на склад.\n"
             f"ТТН у кабінеті Нової Пошти не змінювали."
         )
         if dropper:
