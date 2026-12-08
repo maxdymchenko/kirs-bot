@@ -149,10 +149,6 @@ def is_packable_order(order: dict[str, Any]) -> bool:
     payload = order.get("payload") or {}
     if payload.get("owner_deleted"):
         return False
-    if str(order.get("sheets_sync_status") or "") == "hold_pdf":
-        return False
-    if payload.get("ttn_pdf_hold") is True:
-        return False
     if payload.get("warehouse_left_manually") or payload.get("warehouse_left_via_tracking"):
         return False
     if order_warehouse_stage(order) == STAGE_SHIPPED:

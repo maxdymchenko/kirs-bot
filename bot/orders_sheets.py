@@ -2086,7 +2086,7 @@ def sync_order_to_sheet(
     if not order or not order.get("id"):
         return order
     sync_flag = str(order.get("sheets_sync_status") or "pending").strip()
-    if sync_flag in {"hold_pdf", "skip_sheet"}:
+    if sync_flag == "skip_sheet":
         logger.info(
             "orders sheet skip %s order=%s",
             sync_flag,
@@ -2218,13 +2218,23 @@ def run_pending_orders_sheet_sync(
     catalog: Any = None,
     limit: int = 40,
 ) -> dict[str, int]:
-    """Ретрай для sheets_sync_status=pending (не hold_pdf)."""
-    orders = storage.list_orders_by_sheets_sync_status("pending", limit=limit)
+    """Ретрай для sheets_sync_status=pending і старих hold_pdf."""
+    pending = storage.list_orders_by_sheets_sync_status("pending", limit=limit)
+    held = storage.list_orders_by_sheets_sync_status("hold_pdf", limit=limit)
+    orders = list(pending) + list(held)
     stats = {"checked": len(orders), "synced": 0, "errors": 0, "skipped": 0}
     for order in orders:
         if str(order.get("sheets_sync_status") or "") == "hold_pdf":
-            stats["skipped"] += 1
-            continue
+            storage.merge_order_payload(
+                int(order["id"]),
+                {
+                    "ttn_pdf_hold": False,
+                    "ttn_pdf_ok": True,
+                    "ttn_pdf_check_message": "OK",
+                },
+            )
+            storage.update_order_flags(int(order["id"]), sheets_sync_status="pending")
+            order = storage.get_order(int(order["id"])) or order
         before = str(order.get("sheets_sync_status") or "")
         saved = sync_order_to_sheet(storage, order, catalog=catalog, full=True)
         after = str((saved or order).get("sheets_sync_status") or "")

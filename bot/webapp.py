@@ -2870,9 +2870,9 @@ def create_web_app(
                 actor_label=actor_label,
                 change_type="ttn",
                 summary=(
-                    "Накладну перевірено — hold знято"
+                    "Етикетку збережено"
                     if applied.get("ok")
-                    else "Повторна звірка PDF: номер не збігся"
+                    else "PDF етикетки не прочитано"
                 ),
                 diff=[
                     {
@@ -2887,13 +2887,8 @@ def create_web_app(
                     await _notify(
                         str(saved.get("chat_id") or dropper.chat_id),
                         (
-                            f"✅ Накладну перевірено · {saved.get('order_number')}\n"
-                            + (
-                                "Номер накладної на етикетці збігається. "
-                                if str(carrier or "").strip().lower() == "rozetka"
-                                else "Номер ТТН і телефон клієнта на етикетці збігаються. "
-                            )
-                            + "Hold знято — замовлення знову може йти в роботу."
+                            f"Етикетку збережено · {saved.get('order_number')}\n"
+                            "Замовлення може йти в роботу."
                         ),
                     )
                 else:
@@ -3023,7 +3018,16 @@ def create_web_app(
             new_payload.pop("pending_balance_debit", None)
             new_payload.pop("pending_balance_debit_method", None)
 
-        keep_pdf_hold = bool(old_payload.get("ttn_pdf_hold")) and not pdf_b64
+        if own_ttn and (
+            pdf_b64
+            or str(new_payload.get("ttn_pdf_name") or "").strip()
+            or old_payload.get("ttn_pdf_local_path")
+            or old_payload.get("ttn_pdf_drive_file_id")
+        ):
+            new_payload["ttn_pdf_hold"] = False
+            new_payload["ttn_pdf_ok"] = True
+            new_payload["ttn_pdf_check_message"] = "OK"
+        keep_pdf_hold = False
         saved = storage.replace_order(
             order_id,
             payment_method=validate_payload.payment_method,
@@ -3201,13 +3205,8 @@ def create_web_app(
                             await _notify(
                                 str(saved.get("chat_id") or dropper.chat_id),
                                 (
-                                    f"✅ Накладну перевірено · {saved.get('order_number')}\n"
-                                    + (
-                                        "Номер накладної на етикетці збігається. "
-                                        if str(carrier or "").strip().lower() == "rozetka"
-                                        else "Номер ТТН і телефон клієнта на етикетці збігаються. "
-                                    )
-                                    + "Hold знято — замовлення знову може йти в роботу."
+                                    f"Етикетку збережено · {saved.get('order_number')}\n"
+                                    "Замовлення може йти в роботу."
                                 ),
                             )
                         except Exception:

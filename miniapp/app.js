@@ -2308,7 +2308,6 @@ ${ttnLine}</div>
     }
     const stage = String(order.warehouse_stage || payload.warehouse_stage || "");
     if (stage === "next_ship") return "next_ship";
-    if (payload.ttn_pdf_hold) return "awaiting";
     return "awaiting";
   }
 
@@ -3422,29 +3421,7 @@ ${
     const settledHtml = settledLabel
       ? `<div class="order-card-settled">${escapeHtml(settledLabel)}</div>`
       : "";
-    const pdfHold = Boolean(payload.ttn_pdf_hold);
-    const canOwnerPdf =
-      sessionState.role === "owner" && orderNumericId(order);
-    const canOverridePdf = pdfHold && canOwnerPdf;
-    const pdfHoldHtml = pdfHold
-      ? `<div class="form-error order-pdf-hold">⚠️ Номер ТТН і PDF не збігаються — виправте, інакше замовлення не піде на упаковку. ${escapeHtml(
-          payload.ttn_pdf_check_message || ""
-        )} Відкрийте PDF, щоб перевірити маркировку, або «Редагувати» і ще раз прикріпіть файл.${
-          canOwnerPdf
-            ? `<div class="order-pdf-hold-actions">
-            <button type="button" class="btn secondary" data-ttn-pdf-open="${orderId}" data-dropper-chat="${escapeHtml(
-              order.chat_id || ""
-            )}">Відкрити PDF</button>${
-              canOverridePdf
-                ? `<button type="button" class="btn primary order-pdf-override" data-ttn-pdf-override="${orderId}" data-dropper-chat="${escapeHtml(
-                    order.chat_id || ""
-                  )}">Все гаразд — на упаковку</button>`
-                : ""
-            }
-          </div>`
-            : ""
-        }</div>`
-      : "";
+    const pdfHoldHtml = "";
     return `
       <article class="order-card${selectable ? " has-pick" : ""}${
         selected ? " is-selected" : ""
@@ -4538,22 +4515,6 @@ ${
         if (!pdfName.toLowerCase().endsWith(".pdf")) {
           if (errEl) {
             errEl.textContent = "Файл 100×100 має бути у форматі PDF";
-            errEl.classList.remove("hidden");
-          }
-          return;
-        }
-        const oldTtn = String(order.ttn_number || "")
-          .replace(/\s+/g, "")
-          .toUpperCase();
-        const newTtn = String(body.ttn_number || "")
-          .replace(/\s+/g, "")
-          .toUpperCase();
-        if (oldTtn !== newTtn || Boolean((order.payload || {}).ttn_pdf_hold)) {
-          if (errEl) {
-            errEl.textContent =
-              (form.own_ttn_carrier?.value || "") === "rozetka"
-                ? "Прикріпіть PDF етикетки ще раз — для звірки номера накладної"
-                : "Прикріпіть PDF етикетки ще раз — для звірки номера ТТН і телефону клієнта";
             errEl.classList.remove("hidden");
           }
           return;
