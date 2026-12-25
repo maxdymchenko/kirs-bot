@@ -64,7 +64,15 @@ def return_bucket(ret: dict[str, Any] | None) -> str:
     return BUCKET_AWAITING_RECEIPT
 
 
-_SHEET_RETURN_WORDS = ("відмов", "отказ", "повернен", "повернут", "возврат")
+_SHEET_RETURN_WORDS = (
+    "відмов",
+    "отказ",
+    "повернен",
+    "повернут",
+    "возврат",
+    "не прийшов",
+    "не пришел",
+)
 _SHEET_CANCEL_WORDS = ("скасован", "отменен", "видален", "удален")
 _SHEET_PICKED_NOTE_STEMS = ("забра", "отримали", "получил")
 _SHEET_LIVE_STATUS_WORDS = (
