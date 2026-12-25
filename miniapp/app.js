@@ -7271,13 +7271,23 @@ ${
             row.sheet_return || (row.payload && row.payload.sheet_return)
           );
           if (!fromSheet && st === "awaiting_receipt") {
-            actionHtml = `<button type="button" class="btn secondary" data-owner-return-received="${escapeHtml(
-              String(row.id || "")
-            )}">Позначити отриманим</button>`;
+            actionHtml = `<div class="owner-return-actions">
+              <button type="button" class="btn secondary" data-owner-return-received="${escapeHtml(
+                String(row.id || "")
+              )}">Позначити отриманим</button>
+              <button type="button" class="btn danger" data-owner-return-reject="${escapeHtml(
+                String(row.id || "")
+              )}">Не прийнято</button>
+            </div>`;
           } else if (!fromSheet && st === "awaiting_confirm") {
-            actionHtml = `<button type="button" class="btn primary" data-owner-return-accept="${escapeHtml(
-              String(row.id || "")
-            )}">Прийнято</button>`;
+            actionHtml = `<div class="owner-return-actions">
+              <button type="button" class="btn primary" data-owner-return-accept="${escapeHtml(
+                String(row.id || "")
+              )}">Прийнято</button>
+              <button type="button" class="btn danger" data-owner-return-reject="${escapeHtml(
+                String(row.id || "")
+              )}">Не прийнято</button>
+            </div>`;
           } else if (!fromSheet && ret.accepted_at) {
             actionHtml = `<div class="meta-soft">Підтверджено: ${escapeHtml(
               formatOrderDate(ret.accepted_at) || ret.accepted_at
@@ -7439,6 +7449,67 @@ ${
       await renderOwnerReturns();
     } catch (error) {
       showToast(error.message || "Помилка");
+    }
+  }
+
+  const ownerReturnRejectState = { orderId: "" };
+
+  function closeOwnerReturnRejectModal() {
+    const modal = document.getElementById("ownerReturnRejectModal");
+    const area = document.getElementById("ownerReturnRejectReason");
+    ownerReturnRejectState.orderId = "";
+    if (area) area.value = "";
+    if (modal) modal.classList.add("hidden");
+  }
+
+  function openOwnerReturnRejectModal(orderId) {
+    const id = String(orderId || "").trim();
+    if (!id) return;
+    ownerReturnRejectState.orderId = id;
+    const modal = document.getElementById("ownerReturnRejectModal");
+    const area = document.getElementById("ownerReturnRejectReason");
+    if (area) area.value = "";
+    if (modal) modal.classList.remove("hidden");
+    if (area) area.focus();
+  }
+
+  async function confirmOwnerReturnReject() {
+    const orderId = String(ownerReturnRejectState.orderId || "").trim();
+    const area = document.getElementById("ownerReturnRejectReason");
+    const reason = String((area && area.value) || "").trim();
+    if (!orderId) return;
+    if (!reason) {
+      showToast("Вкажіть причину");
+      if (area) area.focus();
+      return;
+    }
+    const confirmBtn = document.getElementById("ownerReturnRejectConfirm");
+    if (confirmBtn) confirmBtn.disabled = true;
+    try {
+      const response = await fetch(
+        `/api/owner/returns/${encodeURIComponent(orderId)}/reject`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...ownerAuthBody(), reason }),
+        }
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(typeof data.detail === "string" ? data.detail : "Помилка");
+      }
+      closeOwnerReturnRejectModal();
+      const goods = Number(data.goods_amount || 0);
+      showToast(
+        goods > 0
+          ? `Не прийнято · дроп-ціна −${formatMoney(goods)}`
+          : "Повернення не прийнято"
+      );
+      await renderOwnerReturns();
+    } catch (error) {
+      showToast(error.message || "Помилка");
+    } finally {
+      if (confirmBtn) confirmBtn.disabled = false;
     }
   }
 
@@ -9519,6 +9590,24 @@ ${
     });
   }
 
+  const ownerReturnRejectModal = document.getElementById("ownerReturnRejectModal");
+  const ownerReturnRejectCancel = document.getElementById("ownerReturnRejectCancel");
+  const ownerReturnRejectConfirm = document.getElementById("ownerReturnRejectConfirm");
+  if (ownerReturnRejectCancel) {
+    ownerReturnRejectCancel.addEventListener("click", () => closeOwnerReturnRejectModal());
+  }
+  if (ownerReturnRejectConfirm) {
+    ownerReturnRejectConfirm.addEventListener("click", () => confirmOwnerReturnReject());
+  }
+  if (ownerReturnRejectModal) {
+    ownerReturnRejectModal.addEventListener("click", (event) => {
+      if (event.target === ownerReturnRejectModal) closeOwnerReturnRejectModal();
+    });
+  }
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeOwnerReturnRejectModal();
+  });
+
   if (els.historyCarrierFilters) {
     els.historyCarrierFilters.addEventListener("click", (event) => {
       const btn = event.target.closest("[data-history-carrier]");
@@ -9538,6 +9627,13 @@ ${
       event.preventDefault();
       const orderId = acceptBtn.getAttribute("data-owner-return-accept");
       if (orderId) acceptOwnerReturn(orderId);
+      return;
+    }
+    const rejectBtn = event.target.closest("[data-owner-return-reject]");
+    if (rejectBtn) {
+      event.preventDefault();
+      const orderId = rejectBtn.getAttribute("data-owner-return-reject");
+      if (orderId) openOwnerReturnRejectModal(orderId);
       return;
     }
     const receivedBtn = event.target.closest("[data-owner-return-received]");

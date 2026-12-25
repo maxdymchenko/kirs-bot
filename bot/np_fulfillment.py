@@ -945,6 +945,13 @@ async def apply_tracking_event(
         source_label = "Нова Пошта"
     prev = str(order.get("ttn_status") or "")
     payload_prev = order.get("payload") or {}
+    if payload_prev.get("return_rejected") and mapped in {
+        "refused",
+        "returned",
+        "return_at_warehouse",
+    }:
+        result["mapped"] = "received"
+        return result
     ever_received = bool(
         payload_prev.get("ever_received")
         or prev == "received"

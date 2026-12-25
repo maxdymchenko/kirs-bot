@@ -2135,6 +2135,71 @@ input[type="file"] {
   margin-top: 4px;
 }
 
+.owner-return-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.owner-return-actions .btn {
+  margin-top: 0;
+}
+
+.owner-return-reject-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.48);
+}
+
+.owner-return-reject-modal.hidden {
+  display: none;
+}
+
+.owner-return-reject-card {
+  width: min(100%, 420px);
+  background: #fff;
+  border-radius: 16px;
+  padding: 16px;
+  display: grid;
+  gap: 10px;
+  box-shadow: var(--shadow);
+}
+
+.owner-return-reject-title {
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.owner-return-reject-field {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.owner-return-reject-field textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 96px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font: inherit;
+  font-weight: 500;
+}
+
+.owner-return-reject-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
 .warehouse-order-list {
   display: grid;
   gap: 10px;

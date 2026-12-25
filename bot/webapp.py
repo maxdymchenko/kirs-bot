@@ -355,6 +355,12 @@ class OwnerReturnAcceptRequest(BaseModel):
     owner_user_id: str = Field("", max_length=64)
 
 
+class OwnerReturnRejectRequest(BaseModel):
+    owner_chat_id: str = Field("", max_length=64)
+    owner_user_id: str = Field("", max_length=64)
+    reason: str = Field("", max_length=500)
+
+
 class OwnerSheetReturnArchiveRequest(BaseModel):
     owner_chat_id: str = Field("", max_length=64)
     owner_user_id: str = Field("", max_length=64)
@@ -4246,6 +4252,81 @@ def create_web_app(
             "already": bool(result.get("already")),
             "refund_amount": result.get("refund_amount"),
             "ledger_notes": result.get("ledger_notes") or [],
+        }
+
+    @app.post("/api/owner/returns/{order_id}/reject")
+    async def owner_reject_return(
+        order_id: int,
+        payload: OwnerReturnRejectRequest,
+    ) -> dict:
+        from bot.returns import reject_open_return
+
+        _require_owner(payload.owner_chat_id, payload.owner_user_id)
+        order = storage.get_order(order_id)
+        if not order:
+            raise HTTPException(status_code=404, detail="Замовлення не знайдено")
+        try:
+            result = reject_open_return(
+                storage,
+                order,
+                reason=payload.reason,
+                rejected_by=str(payload.owner_user_id or "").strip(),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        saved = result.get("order") or order
+        dropper = storage.get_dropper_by_id(int(saved.get("dropper_id") or 0))
+        reason_text = str(result.get("reason") or "").strip()
+        goods_amount = round(float(result.get("goods_amount") or 0), 2)
+        owner_lines = [
+            "↩️ Повернення не прийнято",
+            f"Замовлення: {saved.get('order_number')}",
+            f"Дроппер: {(dropper.company_name if dropper else '') or '—'}",
+            f"Тип: {result.get('return_type_label') or '—'}",
+            f"ТТН повернення: {result.get('return_ttn') or '—'}",
+            f"Причина: {reason_text}",
+            "Замовлення знову у вкладці «Отримано».",
+        ]
+        dropper_lines = [
+            "↩️ Повернення не прийнято",
+            f"Замовлення: {saved.get('order_number')}",
+            f"ТТН повернення: {result.get('return_ttn') or '—'}",
+            f"Причина: {reason_text}",
+            "Замовлення знову у вкладці «Отримано».",
+        ]
+        if goods_amount > 0:
+            debit_line = f"З балансу списано «Дроп ціна»: −{goods_amount} ₴"
+            owner_lines.append(debit_line)
+            dropper_lines.append(debit_line)
+        await _notify_owners("\n".join(owner_lines))
+        if dropper:
+            try:
+                await _notify(
+                    str(saved.get("chat_id") or dropper.chat_id),
+                    "\n".join(dropper_lines),
+                )
+            except Exception:
+                logger.exception("owner reject return dropper notify failed")
+        try:
+            from bot.orders_sheets import sync_order_to_sheet
+
+            saved = (
+                sync_order_to_sheet(
+                    storage, storage.get_order(order_id) or saved, full=False
+                )
+                or saved
+            )
+        except Exception:
+            logger.exception(
+                "orders sheet sync on return reject %s failed", order_id
+            )
+        changes = storage.list_order_changes(order_id, limit=100)
+        return {
+            "ok": True,
+            "order": {**saved, "changes": changes},
+            "reason": reason_text,
+            "goods_amount": goods_amount,
         }
 
     @app.get("/api/owner/settings")

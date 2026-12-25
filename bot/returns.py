@@ -288,6 +288,8 @@ def _should_auto_return(order: dict[str, Any]) -> bool:
     if str(order.get("status") or "") == "cancelled":
         return False
     payload = order.get("payload") if isinstance(order.get("payload"), dict) else {}
+    if payload.get("return_rejected"):
+        return False
     if payload.get("return_after_received"):
         return False
     code = str(payload.get("np_status_code") or "").strip()
@@ -682,6 +684,118 @@ def settle_confirmed_return(
         "already": False,
         "refund_amount": float(updated_ret.get("refund_amount") or 0),
         "ledger_notes": ledger_notes,
+    }
+
+
+def reject_open_return(
+    storage: AppStorage,
+    order: dict[str, Any],
+    *,
+    reason: str,
+    rejected_by: str = "",
+) -> dict[str, Any]:
+    """Власник не приймає відкрите повернення: заявка знімається, заказ знову «Отримано»."""
+    reason_text = str(reason or "").strip()
+    if not reason_text:
+        raise ValueError("Вкажіть причину")
+    if len(reason_text) > 500:
+        raise ValueError("Причина занадто довга")
+    if not order or not order.get("id"):
+        raise ValueError("Замовлення не знайдено")
+
+    payload = dict(order.get("payload") or {})
+    if payload.get("sheet_order") or payload.get("sheet_return"):
+        raise ValueError("Це рядок таблиці, не заявка дроппера")
+    ret = payload.get("dropper_return")
+    if not isinstance(ret, dict) or not ret.get("status"):
+        raise ValueError("Немає заявки на повернення")
+    st = normalize_return_status(ret.get("status"))
+    if st == STATUS_ACCEPTED:
+        raise ValueError("Підтверджене повернення вже не можна відхилити")
+    if st not in {STATUS_AWAITING_RECEIPT, STATUS_AWAITING_CONFIRM}:
+        raise ValueError("Відхилити можна лише відкриту заявку на повернення")
+
+    now = _now_iso()
+    history = payload.get("return_rejections")
+    if not isinstance(history, list):
+        history = []
+    history = list(history)
+    prev_ttn = str(order.get("ttn_status") or "").strip()
+    auto = is_auto_return(ret)
+    need_mark_received = auto or prev_ttn in {
+        "refused",
+        "returned",
+        "return_at_warehouse",
+    }
+    history.append(
+        {
+            "at": now,
+            "reason": reason_text,
+            "rejected_by": str(rejected_by or "").strip(),
+            "ttn_status": prev_ttn,
+            "return": dict(ret),
+        }
+    )
+
+    payload["dropper_return"] = None
+    payload["return_rejected"] = True
+    payload["return_rejected_at"] = now
+    payload["return_reject_reason"] = reason_text
+    payload["return_rejections"] = history[-20:]
+    if need_mark_received:
+        payload["ever_received"] = True
+        payload["owner_marked_received"] = True
+        payload["owner_marked_received_at"] = now
+        payload["owner_marked_received_by"] = str(rejected_by or "").strip()
+        payload["np_status_text"] = "Повернення не прийнято власником"
+        storage.update_order_flags(int(order["id"]), ttn_status="received")
+
+    saved = storage.merge_order_payload(int(order["id"]), payload) or order
+    goods_amount = 0.0
+    if need_mark_received:
+        from bot.balance_settle import settle_order_on_received
+
+        settled = settle_order_on_received(storage, saved)
+        goods_entry = settled.get("goods_entry") or {}
+        try:
+            goods_amount = round(abs(float(goods_entry.get("amount") or 0)), 2)
+        except (TypeError, ValueError):
+            goods_amount = 0.0
+        saved = storage.get_order(int(order["id"])) or saved
+
+    try:
+        storage.add_order_change(
+            order_id=int(order["id"]),
+            order_number=str(order.get("order_number") or ""),
+            actor_role="owner",
+            actor_user_id=str(rejected_by or "").strip(),
+            actor_label="Власник",
+            change_type="status",
+            summary=f"Повернення не прийнято: {reason_text}",
+            diff=[
+                {
+                    "field": "dropper_return",
+                    "old": st,
+                    "new": "",
+                },
+                {
+                    "field": "return_reject_reason",
+                    "old": "",
+                    "new": reason_text,
+                },
+            ],
+        )
+    except Exception:
+        logger.exception("return reject change log failed")
+
+    return {
+        "order": saved,
+        "reason": reason_text,
+        "auto": auto,
+        "marked_received": need_mark_received,
+        "goods_amount": goods_amount,
+        "return_ttn": str(ret.get("ttn_number") or ""),
+        "return_type_label": return_type_label(ret),
     }
 
 
