@@ -1871,8 +1871,11 @@ class AppStorage:
             ).fetchall()
         return [self._row_order(r) for r in rows]
 
-    def list_orders_for_tracking(self, limit: int = 100) -> list[dict[str, Any]]:
-        limit = max(1, min(int(limit or 100), 300))
+    def list_orders_for_tracking(
+        self, limit: int = 100, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        limit = max(1, min(int(limit or 100), 500))
+        offset = max(0, int(offset or 0))
         with self._connect() as conn:
             rows = conn.execute(
                 """
@@ -1884,9 +1887,9 @@ class AppStorage:
                   )
                   AND status != 'cancelled'
                 ORDER BY id DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (limit,),
+                (limit, offset),
             ).fetchall()
         return [self._row_order(r) for r in rows]
 

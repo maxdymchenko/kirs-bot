@@ -1412,6 +1412,34 @@ async def _track_ukrposhta_orders_async(
     del storage, stats, notify, owner_notify
 
 
+def _list_all_orders_for_tracking(
+    storage: AppStorage, *, page_size: int = 200
+) -> list[dict[str, Any]]:
+    """Усі незавершені ТТН, без обрізання найновішими 200 замовленнями."""
+    page_size = max(1, min(int(page_size or 200), 500))
+    out: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    offset = 0
+    while offset < 10000:
+        page = storage.list_orders_for_tracking(limit=page_size, offset=offset)
+        if not page:
+            break
+        for order in page:
+            try:
+                oid = int(order.get("id") or 0)
+            except (TypeError, ValueError):
+                oid = 0
+            if oid and oid in seen:
+                continue
+            if oid:
+                seen.add(oid)
+            out.append(order)
+        if len(page) < page_size:
+            break
+        offset += page_size
+    return out
+
+
 async def track_order_statuses_async(
     storage: AppStorage,
     notify: NotifyFn | None = None,
@@ -1427,7 +1455,7 @@ async def track_order_statuses_async(
         "errors": 0,
     }
 
-    orders = storage.list_orders_for_tracking(limit=200)
+    orders = _list_all_orders_for_tracking(storage)
     if not orders:
         return stats
 
@@ -1442,6 +1470,9 @@ async def track_order_statuses_async(
         phone = _digits_phone(recipient.get("phone") or "")
         docs.append({"DocumentNumber": number, "Phone": phone})
         by_number[number] = order
+        digits = re.sub(r"\D+", "", number)
+        if digits:
+            by_number[digits] = order
 
     if docs and clients:
         rows: list[dict[str, Any]] = []
@@ -1461,7 +1492,9 @@ async def track_order_statuses_async(
                 number = str(
                     row.get("Number") or row.get("DocumentNumber") or ""
                 ).strip()
-                order = by_number.get(number)
+                order = by_number.get(number) or by_number.get(
+                    re.sub(r"\D+", "", number)
+                )
                 if not order:
                     continue
                 await _apply_track_result(

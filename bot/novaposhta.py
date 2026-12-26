@@ -15,6 +15,8 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 NP_API_URL = "https://api.novaposhta.ua/v2.0/json/"
+# getStatusDocuments приймає максимум 100 ТТН за один запит.
+NP_TRACKING_CHUNK_SIZE = 80
 _WAREHOUSE_QUERY_PREFIX_RE = re.compile(
     r"^(?:№|#|no\.?|nº)?\s*(?:відділення|отделение|поштомат|почтомат)?\s*",
     re.IGNORECASE,
@@ -560,12 +562,17 @@ class NovaPoshtaClient:
             docs.append(entry)
         if not docs:
             return []
-        data = self._request(
-            "TrackingDocument",
-            "getStatusDocuments",
-            {"Documents": docs},
-        )
-        return [row for row in (data or []) if isinstance(row, dict)]
+        rows: list[dict[str, Any]] = []
+        chunk_size = max(1, int(NP_TRACKING_CHUNK_SIZE or 80))
+        for start in range(0, len(docs), chunk_size):
+            chunk = docs[start : start + chunk_size]
+            data = self._request(
+                "TrackingDocument",
+                "getStatusDocuments",
+                {"Documents": chunk},
+            )
+            rows.extend(row for row in (data or []) if isinstance(row, dict))
+        return rows
 
 
 def np_tracking_is_redirect(row: dict[str, Any] | None) -> bool:
