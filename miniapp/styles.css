@@ -2870,3 +2870,84 @@ input[type="file"] {
   margin-top: -4px;
 }
 
+.warehouse-source-filter {
+  position: relative;
+  margin: 0 0 10px;
+}
+
+.warehouse-source-filter-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 10px 14px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.warehouse-source-filter-btn::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid #64748b;
+  border-bottom: 2px solid #64748b;
+  transform: rotate(45deg) translateY(-2px);
+  flex: 0 0 auto;
+}
+
+.warehouse-source-filter-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--primary);
+}
+
+.warehouse-source-filter-menu {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  max-height: 260px;
+  overflow: auto;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  padding: 6px;
+}
+
+.warehouse-source-filter-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.warehouse-source-filter-option:hover {
+  background: #f8fafc;
+}
+
+.warehouse-source-filter-all {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+  border-radius: 8px 8px 0 0;
+  font-weight: 700;
+}
+
+.warehouse-source-filter-empty {
+  padding: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+

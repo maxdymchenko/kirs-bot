@@ -7,7 +7,7 @@
   <link rel="icon" type="image/png" href="/static/favicon.png?v=20260912icon1" />
   <link rel="apple-touch-icon" href="/static/favicon.png?v=20260912icon1" />
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261225rej1" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261227src1" />
 </head>
 <body>
   <div class="app">
@@ -1055,6 +1055,24 @@
           <button type="button" class="chip-tag" data-wh-owner="ours">Наші ТТН</button>
           <button type="button" class="chip-tag" data-wh-owner="dropper">ТТН дропшиперів</button>
         </div>
+        <div class="warehouse-source-filter" id="warehouseShippingSourceFilter">
+          <button
+            type="button"
+            class="warehouse-source-filter-btn"
+            id="warehouseShippingSourceBtn"
+            aria-expanded="false"
+            aria-controls="warehouseShippingSourceMenu"
+          >
+            Джерело: усі
+          </button>
+          <div class="warehouse-source-filter-menu hidden" id="warehouseShippingSourceMenu">
+            <label class="warehouse-source-filter-option warehouse-source-filter-all">
+              <input type="checkbox" id="warehouseShippingSourceAll" checked />
+              <span>Усі джерела</span>
+            </label>
+            <div id="warehouseShippingSourceOptions"></div>
+          </div>
+        </div>
         <p class="hint" style="margin-top:0">
           Відмітьте накладні чекбоксом. Кнопка друку активна лише коли вибрано хоча б одну.
           PDF обʼєднується в один файл (кожна накладна з нового аркуша).
@@ -1084,6 +1102,6 @@
       </div>
     </div>
   </div>
-  <script src="/static/app.js?v=20261225rej1"></script>
+  <script src="/static/app.js?v=20261227src1"></script>
 </body>
 </html>

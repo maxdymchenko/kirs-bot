@@ -181,6 +181,21 @@
     warehouseShippingOwnerFilters: document.getElementById(
       "warehouseShippingOwnerFilters"
     ),
+    warehouseShippingSourceFilter: document.getElementById(
+      "warehouseShippingSourceFilter"
+    ),
+    warehouseShippingSourceBtn: document.getElementById(
+      "warehouseShippingSourceBtn"
+    ),
+    warehouseShippingSourceMenu: document.getElementById(
+      "warehouseShippingSourceMenu"
+    ),
+    warehouseShippingSourceAll: document.getElementById(
+      "warehouseShippingSourceAll"
+    ),
+    warehouseShippingSourceOptions: document.getElementById(
+      "warehouseShippingSourceOptions"
+    ),
     orderMain: document.getElementById("orderMain"),
     searchForm: document.getElementById("searchForm"),
     searchInput: document.getElementById("searchInput"),
@@ -312,6 +327,7 @@
   let warehouseShippingItems = [];
   let warehouseShippingCarrierFilter = "all";
   let warehouseShippingOwnerFilter = "all";
+  let warehouseShippingSelectedSources = new Set();
 
   const previewState = {
     mode: "owner",
@@ -8960,6 +8976,74 @@ ${
       });
   }
 
+  function warehouseShippingSourceOf(order) {
+    return (
+      String(order.source_label || order.dropper_name || "").trim() ||
+      "Без джерела"
+    );
+  }
+
+  function warehouseShippingKnownSources() {
+    const seen = [];
+    const used = new Set();
+    warehouseShippingItems.forEach((order) => {
+      const source = warehouseShippingSourceOf(order);
+      if (used.has(source)) return;
+      used.add(source);
+      seen.push(source);
+    });
+    return seen.sort((a, b) => a.localeCompare(b, "uk"));
+  }
+
+  function closeWarehouseShippingSourceMenu() {
+    if (els.warehouseShippingSourceMenu) {
+      els.warehouseShippingSourceMenu.classList.add("hidden");
+    }
+    if (els.warehouseShippingSourceBtn) {
+      els.warehouseShippingSourceBtn.setAttribute("aria-expanded", "false");
+    }
+  }
+
+  function syncWarehouseShippingSourceFilter() {
+    const sources = warehouseShippingKnownSources();
+    Array.from(warehouseShippingSelectedSources).forEach((source) => {
+      if (!sources.includes(source)) warehouseShippingSelectedSources.delete(source);
+    });
+    const selectedCount = warehouseShippingSelectedSources.size;
+    if (els.warehouseShippingSourceBtn) {
+      if (!selectedCount) {
+        els.warehouseShippingSourceBtn.textContent = "Джерело: усі";
+      } else if (selectedCount === 1) {
+        els.warehouseShippingSourceBtn.textContent = `Джерело: ${
+          Array.from(warehouseShippingSelectedSources)[0]
+        }`;
+      } else {
+        els.warehouseShippingSourceBtn.textContent = `Джерело: ${selectedCount}`;
+      }
+      els.warehouseShippingSourceBtn.classList.toggle("active", selectedCount > 0);
+    }
+    if (els.warehouseShippingSourceAll) {
+      els.warehouseShippingSourceAll.checked = selectedCount === 0;
+    }
+    if (!els.warehouseShippingSourceOptions) return;
+    if (!sources.length) {
+      els.warehouseShippingSourceOptions.innerHTML =
+        `<div class="warehouse-source-filter-empty">Немає джерел у черзі</div>`;
+      return;
+    }
+    els.warehouseShippingSourceOptions.innerHTML = sources
+      .map((source) => {
+        const checked = warehouseShippingSelectedSources.has(source)
+          ? "checked"
+          : "";
+        return `<label class="warehouse-source-filter-option">
+          <input type="checkbox" data-wh-source="${escapeHtml(source)}" ${checked} />
+          <span>${escapeHtml(source)}</span>
+        </label>`;
+      })
+      .join("");
+  }
+
   function syncWarehouseShippingOwnerFilters() {
     if (!els.warehouseShippingOwnerFilters) return;
     els.warehouseShippingOwnerFilters
@@ -8984,6 +9068,12 @@ ${
       if (owner !== "all" && warehouseShippingOwnerOf(o) !== owner) {
         return false;
       }
+      if (
+        warehouseShippingSelectedSources.size &&
+        !warehouseShippingSelectedSources.has(warehouseShippingSourceOf(o))
+      ) {
+        return false;
+      }
       return true;
     });
     if (!warehouseShippingItems.length) {
@@ -8991,6 +9081,7 @@ ${
       syncWarehousePrintButton();
       syncWarehouseShippingCarrierFilters();
       syncWarehouseShippingOwnerFilters();
+      syncWarehouseShippingSourceFilter();
       return;
     }
     if (!items.length) {
@@ -8998,6 +9089,7 @@ ${
       syncWarehousePrintButton();
       syncWarehouseShippingCarrierFilters();
       syncWarehouseShippingOwnerFilters();
+      syncWarehouseShippingSourceFilter();
       return;
     }
     listEl.innerHTML = items
@@ -9006,6 +9098,7 @@ ${
     syncWarehousePrintButton();
     syncWarehouseShippingCarrierFilters();
     syncWarehouseShippingOwnerFilters();
+    syncWarehouseShippingSourceFilter();
   }
 
   async function loadWarehouseQueue(stage) {
@@ -9341,8 +9434,49 @@ ${
     if (ownerBtn && ownerBtn.closest("#warehouseShippingOwnerFilters")) {
       warehouseShippingOwnerFilter = ownerBtn.getAttribute("data-wh-owner") || "all";
       renderWarehouseShippingList();
+      return;
+    }
+    if (
+      els.warehouseShippingSourceFilter &&
+      !event.target.closest("#warehouseShippingSourceFilter")
+    ) {
+      closeWarehouseShippingSourceMenu();
     }
   });
+
+  if (els.warehouseShippingSourceBtn) {
+    els.warehouseShippingSourceBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      const menu = els.warehouseShippingSourceMenu;
+      if (!menu) return;
+      const open = menu.classList.contains("hidden");
+      menu.classList.toggle("hidden", !open);
+      els.warehouseShippingSourceBtn.setAttribute(
+        "aria-expanded",
+        open ? "true" : "false"
+      );
+    });
+  }
+  if (els.warehouseShippingSourceMenu) {
+    els.warehouseShippingSourceMenu.addEventListener("click", (event) => {
+      event.stopPropagation();
+    });
+    els.warehouseShippingSourceMenu.addEventListener("change", (event) => {
+      const allBox = event.target.closest("#warehouseShippingSourceAll");
+      if (allBox) {
+        warehouseShippingSelectedSources = new Set();
+        renderWarehouseShippingList();
+        return;
+      }
+      const sourceBox = event.target.closest("[data-wh-source]");
+      if (!sourceBox) return;
+      const source = sourceBox.getAttribute("data-wh-source") || "";
+      if (!source) return;
+      if (sourceBox.checked) warehouseShippingSelectedSources.add(source);
+      else warehouseShippingSelectedSources.delete(source);
+      renderWarehouseShippingList();
+    });
+  }
 
   if (els.warehouseBackAllToPackingBtn) {
     els.warehouseBackAllToPackingBtn.addEventListener("click", async () => {
@@ -9353,7 +9487,8 @@ ${
       }
       const filterOn =
         warehouseShippingCarrierFilter !== "all" ||
-        warehouseShippingOwnerFilter !== "all";
+        warehouseShippingOwnerFilter !== "all" ||
+        warehouseShippingSelectedSources.size > 0;
       const label =
         n === 1
           ? "Повернути це замовлення на пакування?"
