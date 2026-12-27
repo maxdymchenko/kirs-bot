@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import time
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -26,6 +26,9 @@ WAREHOUSE_STAGES = frozenset(
 )
 NEXT_SHIP_PROMOTE_HOUR = 21
 NEXT_SHIP_PROMOTE_KEY = "next_ship_promote_state"
+# Разово 27.12.2026: після ранньої синьої смуги нові замовлення → «Наступна відправка» до 22:00.
+ONEOFF_NEXT_SHIP_DAY = date(2026, 12, 27)
+ONEOFF_NEXT_SHIP_PROMOTE_HOUR = 22
 # 14:00 ще сьогодні, 14:01 вже черга; субота — 13:00 / 13:01; неділя без порогу.
 _WEEKDAY_CUTOFF = {
     0: time(14, 1),  # пн
@@ -111,12 +114,26 @@ def now_kyiv(now: datetime | None = None) -> datetime:
     return dt.astimezone(KYIV)
 
 
+def is_oneoff_next_ship_day(now: datetime | None = None) -> bool:
+    return now_kyiv(now).date() == ONEOFF_NEXT_SHIP_DAY
+
+
+def next_ship_promote_hour(now: datetime | None = None) -> int:
+    if is_oneoff_next_ship_day(now):
+        return ONEOFF_NEXT_SHIP_PROMOTE_HOUR
+    return NEXT_SHIP_PROMOTE_HOUR
+
+
 def initial_warehouse_stage(now: datetime | None = None) -> str:
     """Куди класти щойно прийняте замовлення: пакування чи «Наступна відправка»."""
     dt = now_kyiv(now)
+    clock = dt.timetz().replace(tzinfo=None)
+    if is_oneoff_next_ship_day(dt):
+        if clock >= time(ONEOFF_NEXT_SHIP_PROMOTE_HOUR, 0):
+            return STAGE_PACKING
+        return STAGE_NEXT
     if dt.weekday() == 6:
         return STAGE_PACKING
-    clock = dt.timetz().replace(tzinfo=None)
     if clock >= time(NEXT_SHIP_PROMOTE_HOUR, 0):
         return STAGE_PACKING
     cutoff = _WEEKDAY_CUTOFF.get(dt.weekday())
@@ -1625,6 +1642,9 @@ def promote_all_next_ship_to_packing(
     actor_user_id: str = "system",
 ) -> dict[str, Any]:
     """О 21:00: усі next_ship (включно з PDF-hold) → пакування."""
+    promote_hour = next_ship_promote_hour()
+    auto_label = f"Авто {promote_hour}:00"
+    auto_summary = f"Автоматично переміщено на пакування ({promote_hour}:00)"
     moved_sqlite: list[str] = []
     for order in storage.list_orders_for_warehouse(limit=800):
         if str(order.get("status") or "") == "cancelled":
@@ -1639,9 +1659,9 @@ def promote_all_next_ship_to_packing(
             order_number=str(order.get("order_number") or ""),
             actor_role="warehouse",
             actor_user_id=str(actor_user_id or "system"),
-            actor_label="Авто 21:00",
+            actor_label=auto_label,
             change_type="status",
-            summary="Автоматично переміщено на пакування (21:00)",
+            summary=auto_summary,
             diff=[
                 {
                     "field": "warehouse_stage",
@@ -1710,14 +1730,24 @@ def seconds_until_next_ship_promote(
     allow_current_hour: bool = False,
 ) -> float:
     now = now_kyiv(now)
-    if allow_current_hour and now.hour == NEXT_SHIP_PROMOTE_HOUR:
+    hour = next_ship_promote_hour(now)
+    if allow_current_hour and now.hour == hour:
+        return 0.0
+    if (
+        allow_current_hour
+        and is_oneoff_next_ship_day(now)
+        and now.hour >= hour
+    ):
         return 0.0
     candidates: list[datetime] = []
     for day_offset in (0, 1, 2):
         day = now.date() + timedelta(days=day_offset)
-        target = datetime.combine(
-            day, time(NEXT_SHIP_PROMOTE_HOUR, 0), tzinfo=KYIV
+        day_hour = (
+            ONEOFF_NEXT_SHIP_PROMOTE_HOUR
+            if day == ONEOFF_NEXT_SHIP_DAY
+            else NEXT_SHIP_PROMOTE_HOUR
         )
+        target = datetime.combine(day, time(day_hour, 0), tzinfo=KYIV)
         if target > now:
             candidates.append(target)
     target = candidates[0]
@@ -1732,10 +1762,13 @@ def run_next_ship_promote_pass(
 ) -> dict[str, Any]:
     dt = now_kyiv(now)
     day = dt.date().isoformat()
+    hour = next_ship_promote_hour(dt)
     state = _load_next_ship_promote_state(storage)
     if not force:
-        if dt.hour != NEXT_SHIP_PROMOTE_HOUR:
-            return {"ok": True, "skipped": "not_21", "day": day}
+        oneoff_catchup = is_oneoff_next_ship_day(dt) and dt.hour >= hour
+        if dt.hour != hour and not oneoff_catchup:
+            skip = "not_22" if is_oneoff_next_ship_day(dt) else "not_21"
+            return {"ok": True, "skipped": skip, "day": day}
         if str(state.get("last_day") or "") == day:
             return {"ok": True, "skipped": True, "day": day}
     result = promote_all_next_ship_to_packing(storage)

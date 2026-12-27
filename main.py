@@ -123,6 +123,22 @@ async def main() -> None:
         requested_defer_referral_once(), name="defer-referral-once"
     )
 
+    async def oneoff_early_separator_20261227() -> None:
+        await asyncio.sleep(9)
+        try:
+            from bot.orders_day_separator import run_oneoff_early_separator_20261227
+
+            stats = await asyncio.to_thread(
+                run_oneoff_early_separator_20261227, app_storage
+            )
+            logger.info("One-off early day separator 28.12: %s", stats)
+        except Exception:
+            logger.exception("One-off early day separator 28.12 failed")
+
+    asyncio.create_task(
+        oneoff_early_separator_20261227(), name="oneoff-early-separator-20261227"
+    )
+
     async def requested_qty_line_totals_once() -> None:
         await asyncio.sleep(14)
         try:
@@ -392,8 +408,9 @@ async def main() -> None:
                     pass
 
     async def next_ship_promote_loop() -> None:
-        """О 21:00 Київ — «Наступна відправка» → «На пакування»."""
+        """О 21:00 Київ — «Наступна відправка» → «На пакування» (27.12.2026 — о 22:00)."""
         from bot.warehouse import (
+            next_ship_promote_hour,
             run_next_ship_promote_pass,
             seconds_until_next_ship_promote,
         )
@@ -404,7 +421,9 @@ async def main() -> None:
                 delay = seconds_until_next_ship_promote(allow_current_hour=True)
                 if delay > 0:
                     logger.info(
-                        "Next-ship promote: next 21:00 in %.0f min", delay / 60.0
+                        "Next-ship promote: next %s:00 in %.0f min",
+                        next_ship_promote_hour(),
+                        delay / 60.0,
                     )
                     try:
                         await asyncio.wait_for(stop_event.wait(), timeout=delay)

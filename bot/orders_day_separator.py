@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -24,6 +24,7 @@ WEEKDAY_SLOT = time(14, 1)
 SATURDAY_SLOT = time(13, 1)
 SETTINGS_KEY = "orders_day_separator_state"
 LOOKBACK_DAYS = 8
+ONEOFF_EARLY_SEPARATOR_DAY = date(2026, 12, 27)
 
 
 def now_kyiv(now: datetime | None = None) -> datetime:
@@ -215,3 +216,15 @@ def run_day_separator_pass(
         "already": already,
         "repainted": painted,
     }
+
+
+def run_oneoff_early_separator_20261227(
+    storage: AppStorage,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Разово 27.12.2026: дописати синю смугу 28.12 раніше за 14:01."""
+    dt = now_kyiv(now)
+    if dt.date() != ONEOFF_EARLY_SEPARATOR_DAY:
+        return {"ok": True, "skipped": "not_oneoff_day", "day": dt.date().isoformat()}
+    return run_day_separator_pass(storage, now=dt, force=True)
