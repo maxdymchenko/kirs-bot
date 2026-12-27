@@ -2934,6 +2934,20 @@ input[type="file"] {
   cursor: pointer;
 }
 
+.warehouse-source-filter-option input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 18px;
+  accent-color: var(--accent);
+}
+
+.warehouse-source-filter-option span {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 .warehouse-source-filter-option:hover {
   background: #f8fafc;
 }
