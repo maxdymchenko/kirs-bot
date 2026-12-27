@@ -7,7 +7,7 @@
   <link rel="icon" type="image/png" href="/static/favicon.png?v=20260912icon1" />
   <link rel="apple-touch-icon" href="/static/favicon.png?v=20260912icon1" />
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261227src2" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261227del1" />
 </head>
 <body>
   <div class="app">
@@ -1102,6 +1102,20 @@
       </div>
     </div>
   </div>
-  <script src="/static/app.js?v=20261227src2"></script>
+  <div id="ownerOrderDeleteModal" class="owner-return-reject-modal hidden" role="dialog" aria-modal="true" aria-labelledby="ownerOrderDeleteTitle">
+    <div class="owner-return-reject-card">
+      <div class="owner-return-reject-title" id="ownerOrderDeleteTitle">Видалити замовлення</div>
+      <p class="hint" id="ownerOrderDeleteHint">Вкажіть причину. Її отримає дроппер у своїй групі. Наявність повернеться на склад, рядок у таблиці «Заказы» очиститься і стане червоним. Кабінет Нової Пошти не чіпаємо.</p>
+      <label class="owner-return-reject-field">
+        <span>Причина</span>
+        <textarea id="ownerOrderDeleteReason" rows="4" maxlength="500" placeholder="Наприклад: дубль / клієнт відмовився / помилка в замовленні"></textarea>
+      </label>
+      <div class="owner-return-reject-actions">
+        <button type="button" class="btn secondary" id="ownerOrderDeleteCancel">Скасувати</button>
+        <button type="button" class="btn danger" id="ownerOrderDeleteConfirm">Видалити</button>
+      </div>
+    </div>
+  </div>
+  <script src="/static/app.js?v=20261227del1"></script>
 </body>
 </html>

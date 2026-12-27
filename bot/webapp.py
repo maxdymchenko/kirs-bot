@@ -252,6 +252,7 @@ class OwnerTtnPdfOverrideRequest(BaseModel):
 class OwnerOrderDeleteRequest(BaseModel):
     owner_chat_id: str = Field("", max_length=64)
     owner_user_id: str = Field("", max_length=64)
+    reason: str = Field("", max_length=500)
 
 
 class DropperOrdersMarkPaidRequest(BaseModel):
@@ -3413,6 +3414,9 @@ def create_web_app(
         from bot.order_edit import enrich_orders_with_changes
 
         _require_owner(payload.owner_chat_id, payload.owner_user_id)
+        reason = str(payload.reason or "").strip()
+        if not reason:
+            raise HTTPException(status_code=400, detail="Вкажіть причину видалення")
         order = storage.get_order(order_id)
         if not order:
             raise HTTPException(status_code=404, detail="Замовлення не знайдено")
@@ -3423,6 +3427,7 @@ def create_web_app(
                 catalog=catalog,
                 actor_user_id=payload.owner_user_id,
                 actor_label="Власник",
+                reason=reason,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -3437,6 +3442,7 @@ def create_web_app(
         text = (
             f"❌ Замовлення видалено власником\n"
             f"Номер: {(saved or order).get('order_number')}\n"
+            f"Причина: {reason}\n"
             f"ТТН у кабінеті Нової Пошти не змінювали."
         )
         if dropper:

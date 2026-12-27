@@ -2826,7 +2826,12 @@ ${ttnLine}</div>
     const ret = payload.dropper_return;
 
     if (payload.owner_deleted) {
-      return { kind: "refused", label: "Видалено", sub: "власником" };
+      const reason = String(payload.owner_deleted_reason || "").trim();
+      return {
+        kind: "refused",
+        label: "Видалено",
+        sub: reason ? `власником: ${reason}` : "власником",
+      };
     }
     if (ret && typeof ret === "object") {
       const st = normalizeReturnStatus(ret.status);
@@ -4735,7 +4740,7 @@ ${
     if (ownerDeleteBtn) {
       event.preventDefault();
       const orderId = ownerDeleteBtn.getAttribute("data-order-owner-delete");
-      if (orderId) ownerDeleteOrder(orderId);
+      if (orderId) openOwnerOrderDeleteModal(orderId);
       return;
     }
     const ownerReceivedBtn = event.target.closest("[data-order-owner-received]");
@@ -4864,21 +4869,37 @@ ${
     }
   }
 
-  async function ownerDeleteOrder(orderId) {
-    if (
-      !window.confirm(
-        "Видалити замовлення? Наявність повернеться на склад, рядок у таблиці «Заказы» очиститься і стане червоним. Кабінет Нової Пошти не чіпаємо."
-      )
-    ) {
-      return;
-    }
+  const ownerOrderDeleteState = { orderId: "" };
+
+  function closeOwnerOrderDeleteModal() {
+    const modal = document.getElementById("ownerOrderDeleteModal");
+    const area = document.getElementById("ownerOrderDeleteReason");
+    ownerOrderDeleteState.orderId = "";
+    if (area) area.value = "";
+    if (modal) modal.classList.add("hidden");
+  }
+
+  function openOwnerOrderDeleteModal(orderId) {
+    const id = String(orderId || "").trim();
+    if (!id) return;
+    ownerOrderDeleteState.orderId = id;
+    const modal = document.getElementById("ownerOrderDeleteModal");
+    const area = document.getElementById("ownerOrderDeleteReason");
+    if (area) area.value = "";
+    if (modal) modal.classList.remove("hidden");
+    if (area) area.focus();
+  }
+
+  async function ownerDeleteOrder(orderId, reason) {
+    const confirmBtn = document.getElementById("ownerOrderDeleteConfirm");
+    if (confirmBtn) confirmBtn.disabled = true;
     try {
       const response = await fetch(
         `/api/owner/orders/${encodeURIComponent(orderId)}/delete`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(ownerAuthBody()),
+          body: JSON.stringify(ownerAuthBody({ reason })),
         }
       );
       const data = await response.json().catch(() => ({}));
@@ -4888,11 +4909,27 @@ ${
         );
       }
       const order = data.order;
+      closeOwnerOrderDeleteModal();
       showToast("Замовлення видалено");
       refreshOrdersAfterOwnerAction(order, order?.chat_id || "");
     } catch (error) {
       showToast(error.message || "Помилка");
+    } finally {
+      if (confirmBtn) confirmBtn.disabled = false;
     }
+  }
+
+  async function confirmOwnerOrderDelete() {
+    const orderId = String(ownerOrderDeleteState.orderId || "").trim();
+    const area = document.getElementById("ownerOrderDeleteReason");
+    const reason = String((area && area.value) || "").trim();
+    if (!orderId) return;
+    if (!reason) {
+      showToast("Вкажіть причину видалення");
+      if (area) area.focus();
+      return;
+    }
+    await ownerDeleteOrder(orderId, reason);
   }
 
   async function ownerRestoreOrder(orderId) {
@@ -9739,8 +9776,25 @@ ${
       if (event.target === ownerReturnRejectModal) closeOwnerReturnRejectModal();
     });
   }
+  const ownerOrderDeleteModal = document.getElementById("ownerOrderDeleteModal");
+  const ownerOrderDeleteCancel = document.getElementById("ownerOrderDeleteCancel");
+  const ownerOrderDeleteConfirm = document.getElementById("ownerOrderDeleteConfirm");
+  if (ownerOrderDeleteCancel) {
+    ownerOrderDeleteCancel.addEventListener("click", () => closeOwnerOrderDeleteModal());
+  }
+  if (ownerOrderDeleteConfirm) {
+    ownerOrderDeleteConfirm.addEventListener("click", () => confirmOwnerOrderDelete());
+  }
+  if (ownerOrderDeleteModal) {
+    ownerOrderDeleteModal.addEventListener("click", (event) => {
+      if (event.target === ownerOrderDeleteModal) closeOwnerOrderDeleteModal();
+    });
+  }
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeOwnerReturnRejectModal();
+    if (event.key === "Escape") {
+      closeOwnerReturnRejectModal();
+      closeOwnerOrderDeleteModal();
+    }
   });
 
   if (els.historyCarrierFilters) {

@@ -141,6 +141,7 @@ def owner_delete_order(
     catalog: Any = None,
     actor_user_id: str = "",
     actor_label: str = "Власник",
+    reason: str = "",
 ) -> dict[str, Any]:
     """М'яке видалення: склад, баланс, червоний порожній рядок у «Заказы». Кабінет НП не чіпає."""
     if not order or not order.get("id"):
@@ -149,6 +150,11 @@ def owner_delete_order(
         raise ValueError("Рядок з таблиці «Заказы» так не видаляється")
     if order_is_owner_deleted(order):
         raise ValueError("Замовлення вже видалено")
+    reason_text = str(reason or "").strip()
+    if not reason_text:
+        raise ValueError("Вкажіть причину видалення")
+    if len(reason_text) > 500:
+        raise ValueError("Причина занадто довга")
 
     payload = _payload(order)
     cart = list(payload.get("cart") or []) if isinstance(payload.get("cart"), list) else []
@@ -192,6 +198,7 @@ def owner_delete_order(
     payload["owner_deleted"] = True
     payload["owner_deleted_at"] = _now_iso()
     payload["owner_deleted_by"] = str(actor_user_id or "").strip()
+    payload["owner_deleted_reason"] = reason_text
     payload["owner_deleted_snapshot"] = snapshot
     payload["owner_deleted_sheet_rows"] = sheet_rows
     if stock_restored:
@@ -212,13 +219,18 @@ def owner_delete_order(
         actor_user_id=str(actor_user_id or "").strip(),
         actor_label=actor_label or "Власник",
         change_type="status",
-        summary="Замовлення видалено власником (кабінет НП не змінювали)",
+        summary=f"Замовлення видалено власником: {reason_text}",
         diff=[
             {
                 "field": "owner_deleted",
                 "old": False,
                 "new": True,
-            }
+            },
+            {
+                "field": "owner_deleted_reason",
+                "old": "",
+                "new": reason_text,
+            },
         ],
     )
     return saved or order
@@ -267,6 +279,7 @@ def owner_restore_order(
     payload.pop("owner_deleted", None)
     payload.pop("owner_deleted_at", None)
     payload.pop("owner_deleted_by", None)
+    payload.pop("owner_deleted_reason", None)
     payload.pop("owner_deleted_snapshot", None)
     payload.pop("owner_deleted_sheet_rows", None)
     payload["stock_restored_on_owner_delete"] = False
