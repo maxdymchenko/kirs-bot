@@ -978,47 +978,31 @@ def create_web_app(
             raise HTTPException(status_code=404, detail="Дроппера не знайдено")
         ledger_all = storage.list_ledger(dropper.id, limit=5000)
         ledger = ledger_all[:200]
-        from bot.balance_settle import REFERRAL_BALANCE_ENTRY_TYPES
-
-        referral_rows = [
-            x
-            for x in ledger_all
-            if x["entry_type"] in REFERRAL_BALANCE_ENTRY_TYPES
-        ]
         credited_total = round(sum(x["amount"] for x in ledger_all if x["amount"] > 0), 2)
         debited_total = round(
             abs(sum(x["amount"] for x in ledger_all if x["amount"] < 0)), 2
         )
         program_on = bool(dropper.referral_program_enabled)
         from bot.balance_settle import (
+            REFERRAL_BALANCE_ENTRY_TYPES,
             compute_conditional_balance,
             compute_referral_pending_for_referrer,
-            referral_earned_from_rows,
             split_displayed_balances,
         )
 
-        auto_referral_rows = [
-            x
-            for x in referral_rows
-            if x["entry_type"] in {"referral_credit", "referral_reversal"}
-        ]
-        manual_referral_rows = [
-            x
-            for x in referral_rows
-            if x["entry_type"] in {"referral_manual_credit", "referral_manual_debit"}
-        ]
         # Ручні реферальні проводки лишаються на реферальному балансі,
         # навіть якщо програма вимкнена. Інакше сума з’їхала б у баланс замовлень.
-        referral_earned_total = referral_earned_from_rows(
-            (auto_referral_rows + manual_referral_rows)
+        referral_types = (
+            tuple(REFERRAL_BALANCE_ENTRY_TYPES)
             if program_on
-            else manual_referral_rows
+            else ("referral_manual_credit", "referral_manual_debit")
         )
-        posted_ref_orders = {
-            str(x.get("related_order_id") or "")
-            for x in referral_rows
-            if x.get("entry_type") == "referral_credit" and float(x.get("amount") or 0) > 0
-        }
+        referral_earned_total = storage.sum_ledger_entry_types(
+            dropper.id, referral_types
+        )
+        posted_ref_orders = storage.ledger_positive_order_ids(
+            dropper.id, "referral_credit"
+        )
         referral_pending_total = (
             compute_referral_pending_for_referrer(
                 storage,

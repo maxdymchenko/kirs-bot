@@ -1141,6 +1141,55 @@ class AppStorage:
             rows = conn.execute(sql, params).fetchall()
         return [self._row_ledger(r) for r in rows]
 
+    def sum_ledger_entry_types(
+        self, dropper_id: int, entry_types: tuple[str, ...] | list[str]
+    ) -> float:
+        types = tuple(str(item or "").strip() for item in entry_types if str(item or "").strip())
+        if not types:
+            return 0.0
+        placeholders = ",".join("?" for _ in types)
+        with self._connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT COALESCE(SUM(amount), 0) AS bal
+                FROM balance_ledger
+                WHERE dropper_id = ? AND entry_type IN ({placeholders})
+                """,
+                (int(dropper_id), *types),
+            ).fetchone()
+        return round(float(row["bal"] or 0), 2)
+
+    def ledger_positive_order_ids(self, dropper_id: int, entry_type: str) -> set[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT related_order_id
+                FROM balance_ledger
+                WHERE dropper_id = ?
+                  AND entry_type = ?
+                  AND amount > 0
+                  AND related_order_id != ''
+                """,
+                (int(dropper_id), str(entry_type or "").strip()),
+            ).fetchall()
+        return {str(row["related_order_id"] or "") for row in rows}
+
+    def get_ledger_entry_for_order(
+        self, dropper_id: int, entry_type: str, related_order_id: str
+    ) -> dict[str, Any] | None:
+        order_no = str(related_order_id or "").strip()
+        if not order_no:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM balance_ledger
+                WHERE dropper_id = ? AND entry_type = ? AND related_order_id = ?
+                """,
+                (int(dropper_id), str(entry_type or "").strip(), order_no),
+            ).fetchone()
+        return self._row_ledger(row) if row else None
+
     def add_ledger_entry(
         self,
         *,
@@ -1250,9 +1299,9 @@ class AppStorage:
         from collections import defaultdict
 
         from bot.balance_settle import (
+            REFERRAL_BALANCE_ENTRY_TYPES,
             compute_conditional_balance,
             pending_referral_amount,
-            referral_earned_from_rows,
             split_displayed_balances,
         )
         from bot.buyout import compute_buyout, tier_label
@@ -1263,27 +1312,8 @@ class AppStorage:
         orders_map = {
             d.id: self.list_orders_for_dropper(d.id, limit=500) for d in droppers
         }
-        credits_map = {
-            d.id: self.list_ledger(d.id, entry_type="referral_credit", limit=500)
-            for d in droppers
-        }
-        reversals_map = {
-            d.id: self.list_ledger(d.id, entry_type="referral_reversal", limit=500)
-            for d in droppers
-        }
-        referral_manual_map = {
-            d.id: (
-                self.list_ledger(d.id, entry_type="referral_manual_credit", limit=500)
-                + self.list_ledger(d.id, entry_type="referral_manual_debit", limit=500)
-            )
-            for d in droppers
-        }
         posted_by_ref = {
-            d.id: {
-                str(x.get("related_order_id") or "")
-                for x in credits_map.get(d.id, [])
-                if float(x.get("amount") or 0) > 0
-            }
+            d.id: self.ledger_positive_order_ids(d.id, "referral_credit")
             for d in droppers
         }
         pending_by_ref: dict[int, float] = defaultdict(float)
@@ -1305,10 +1335,8 @@ class AppStorage:
         items = []
         for d in droppers:
             bal = self.get_balance(d.id)
-            referral_earned = referral_earned_from_rows(
-                list(credits_map.get(d.id, []))
-                + list(reversals_map.get(d.id, []))
-                + list(referral_manual_map.get(d.id, []))
+            referral_earned = self.sum_ledger_entry_types(
+                d.id, tuple(REFERRAL_BALANCE_ENTRY_TYPES)
             )
             referral_pending = round(float(pending_by_ref.get(d.id) or 0), 2)
             orders = orders_map.get(d.id, [])

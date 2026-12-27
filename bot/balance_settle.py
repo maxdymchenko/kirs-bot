@@ -185,10 +185,8 @@ def referral_credit_posted(
         ref_id = int(getattr(source, "referred_by_dropper_id", 0) or 0) if source else 0
     if ref_id <= 0:
         return False
-    for row in storage.list_ledger(ref_id, entry_type="referral_credit", limit=500):
-        if str(row.get("related_order_id") or "") == order_number:
-            return float(row.get("amount") or 0) > 0
-    return False
+    row = storage.get_ledger_entry_for_order(ref_id, "referral_credit", order_number)
+    return bool(row) and float(row.get("amount") or 0) > 0
 
 
 def pending_referral_amount(
@@ -255,13 +253,9 @@ def compute_referral_pending_for_referrer(
         return 0.0
     posted = posted_order_numbers
     if posted is None:
-        posted = {
-            str(x.get("related_order_id") or "")
-            for x in storage.list_ledger(
-                int(referrer_id), entry_type="referral_credit", limit=500
-            )
-            if float(x.get("amount") or 0) > 0
-        }
+        posted = storage.ledger_positive_order_ids(
+            int(referrer_id), "referral_credit"
+        )
     pending = 0.0
     for source in storage.list_referrals(int(referrer_id)):
         for order in storage.list_orders_for_dropper(source.id, limit=500):

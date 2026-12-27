@@ -84,30 +84,30 @@ def _collect_ledger_snapshot(
     seen: set[tuple[int, str]] = set()
     for did in dropper_ids:
         for entry_type in LEDGER_TYPES:
-            for row in storage.list_ledger(did, entry_type=entry_type, limit=500):
-                if str(row.get("related_order_id") or "").strip() != order_number:
-                    continue
-                key = (int(row.get("dropper_id") or 0), str(row.get("entry_type") or ""))
-                if key in seen:
-                    continue
-                seen.add(key)
-                related = row.get("related_dropper_id")
-                try:
-                    related_id = int(related) if related is not None and str(related).strip() else None
-                except (TypeError, ValueError):
-                    related_id = None
-                out.append(
-                    {
-                        "dropper_id": int(row.get("dropper_id") or 0),
-                        "amount": float(row.get("amount") or 0),
-                        "entry_type": str(row.get("entry_type") or ""),
-                        "title": str(row.get("title") or ""),
-                        "note": str(row.get("note") or ""),
-                        "related_order_id": order_number,
-                        "related_dropper_id": related_id,
-                        "meta_json": str(row.get("meta_json") or ""),
-                    }
-                )
+            row = storage.get_ledger_entry_for_order(did, entry_type, order_number)
+            if not row:
+                continue
+            key = (int(row.get("dropper_id") or 0), str(row.get("entry_type") or ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            related = row.get("related_dropper_id")
+            try:
+                related_id = int(related) if related is not None and str(related).strip() else None
+            except (TypeError, ValueError):
+                related_id = None
+            out.append(
+                {
+                    "dropper_id": int(row.get("dropper_id") or 0),
+                    "amount": float(row.get("amount") or 0),
+                    "entry_type": str(row.get("entry_type") or ""),
+                    "title": str(row.get("title") or ""),
+                    "note": str(row.get("note") or ""),
+                    "related_order_id": order_number,
+                    "related_dropper_id": related_id,
+                    "meta_json": str(row.get("meta_json") or ""),
+                }
+            )
     return out
 
 

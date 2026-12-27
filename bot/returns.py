@@ -612,17 +612,11 @@ def settle_confirmed_return(
         source = storage.get_dropper_by_id(dropper_id)
         ref_id = int(getattr(source, "referred_by_dropper_id", 0) or 0) if source else 0
         if ref_id:
-            existing = next(
-                (
-                    x
-                    for x in storage.list_ledger(
-                        dropper_id=ref_id, entry_type="referral_credit", limit=500
-                    )
-                    if str(x.get("related_order_id") or "") == order_number
-                    and float(x.get("amount") or 0) > 0
-                ),
-                None,
+            existing = storage.get_ledger_entry_for_order(
+                ref_id, "referral_credit", order_number
             )
+            if existing and float(existing.get("amount") or 0) <= 0:
+                existing = None
             if existing:
                 amt = round(float(existing["amount"]), 2)
                 storage.add_ledger_entry(
