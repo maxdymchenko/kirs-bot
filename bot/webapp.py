@@ -537,6 +537,71 @@ def create_web_app(
         for target in targets:
             await _notify(target, text)
 
+    def _dropper_alert_name(dropper_id: int) -> str:
+        dropper_row = storage.get_dropper_by_id(int(dropper_id or 0))
+        if not dropper_row:
+            return "—"
+        title = str(getattr(dropper_row, "owner_title", "") or "").strip()
+        company = str(getattr(dropper_row, "company_name", "") or "").strip()
+        return title or company or "—"
+
+    def _order_product_codes(order: dict) -> str:
+        cart = ((order.get("payload") or {}).get("cart") or [])
+        codes: list[str] = []
+        for item in cart:
+            if not isinstance(item, dict):
+                continue
+            code = str(item.get("code") or "").strip()
+            if not code:
+                continue
+            qty = max(1, int(item.get("qty") or 1))
+            codes.append(f"{code} ×{qty}" if qty > 1 else code)
+        return ", ".join(codes) if codes else "—"
+
+    def _format_order_alert_date(raw: str) -> str:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        text = str(raw or "").strip()
+        if not text:
+            return "—"
+        try:
+            if text.endswith("Z"):
+                text = text[:-1] + "+00:00"
+            dt = datetime.fromisoformat(text)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=ZoneInfo("UTC"))
+            return dt.astimezone(ZoneInfo("Europe/Kyiv")).strftime("%d.%m.%Y %H:%M")
+        except ValueError:
+            return text[:16]
+
+    def _format_repeat_client_alert(orders: list[dict], phone: str) -> str:
+        lines = [
+            "🔴🔴🔴 !!!!УВАГА!!!! 🔴🔴🔴",
+            "Несколько заказов от одного клиента",
+            f"Телефон: {phone or '—'}",
+            "",
+        ]
+        for idx, row in enumerate(orders, 1):
+            lines.append(
+                f"{idx}. {_dropper_alert_name(int(row.get('dropper_id') or 0))} - "
+                f"{_order_product_codes(row)} - "
+                f"{row.get('order_number') or '—'} - "
+                f"{_format_order_alert_date(str(row.get('created_at') or ''))}"
+            )
+        return "\n".join(lines)
+
+    async def _notify_repeat_client_orders(order: dict) -> None:
+        payload = order.get("payload") if isinstance(order.get("payload"), dict) else {}
+        recipient = payload.get("recipient") if isinstance(payload.get("recipient"), dict) else {}
+        phone = str(recipient.get("phone") or "").strip()
+        if not phone:
+            return
+        recent = storage.list_recent_orders_for_client_phone(phone, days=5)
+        if len(recent) < 2:
+            return
+        await _notify_owners(_format_repeat_client_alert(recent, phone))
+
     @app.get("/health")
     async def health() -> dict:
         from bot.paths import data_dir, notifications_db_path
@@ -1786,7 +1851,7 @@ def create_web_app(
                         status_code=400,
                         detail="Не вдалося прочитати PDF — оберіть файл етикетки ще раз",
                     )
-            # Звірка номера з PDF виконується після створення/збереження (не блокує передачу)
+            # Номер ТТН має збігатися з етикеткою PDF — інакше замовлення не приймаємо.
         elif not for_owner_edit and not getattr(dropper, "allow_cod", False):
             # Без наложенки від постачальника дроппер може передавати лише за власною ТТН
             raise HTTPException(
@@ -1848,9 +1913,7 @@ def create_web_app(
             )
 
         if payload.own_ttn:
-            # Доставка й ПІБ не з форми. Номер ТТН звіряється з етикетки;
-            # телефон — теж, крім Rozetka.
-            # з текстом етикетки після збереження.
+            # Доставка й ПІБ не з форми. Номер ТТН звіряється з етикеткою PDF.
             pass
         elif for_owner_edit:
             # Власник може правити текст без повторного вибору з автокомпліту НП
@@ -1929,6 +1992,7 @@ def create_web_app(
         carrier: str,
         filename: str,
         phone: str,
+        notify_dropper: bool = True,
     ) -> None:
         from bot.ttn_pdf_verify import (
             decode_pdf_base64,
@@ -1955,18 +2019,59 @@ def create_web_app(
             }
         if check.get("ok"):
             return
-        try:
-            await _notify(
-                dropper.chat_id,
-                format_ttn_pdf_reject_message(check, ttn_number=ttn_number),
-            )
-        except Exception:
-            logger.exception(
-                "notify ttn pdf reject failed chat=%s", dropper.chat_id
-            )
+        if notify_dropper and dropper is not None:
+            try:
+                await _notify(
+                    dropper.chat_id,
+                    format_ttn_pdf_reject_message(check, ttn_number=ttn_number),
+                )
+            except Exception:
+                logger.exception(
+                    "notify ttn pdf reject failed chat=%s",
+                    getattr(dropper, "chat_id", ""),
+                )
         detail = str(check.get("message") or "").strip() or (
             "Замовлення не прийнято: номер ТТН не збігається з етикеткою PDF."
         )
+        raise HTTPException(status_code=400, detail=detail)
+
+    def _duplicate_own_ttn_message(existing: dict, ttn_number: str) -> str:
+        ttn = str(ttn_number or existing.get("ttn_number") or "").strip()
+        order_no = str(existing.get("order_number") or "").strip()
+        if order_no:
+            return (
+                f"Неможливо подати замовлення: замовлення з ТТН {ttn} "
+                f"уже є в системі ({order_no})."
+            )
+        return (
+            f"Неможливо подати замовлення: замовлення з ТТН {ttn} "
+            "уже є в системі."
+        )
+
+    async def _reject_if_duplicate_own_ttn(
+        *,
+        dropper,
+        ttn_number: str,
+        exclude_order_id: int | None = None,
+        notify_dropper: bool = True,
+    ) -> None:
+        existing = storage.find_active_order_by_ttn(
+            ttn_number, exclude_order_id=exclude_order_id
+        )
+        if not existing:
+            return
+        detail = _duplicate_own_ttn_message(existing, ttn_number)
+        if notify_dropper and dropper is not None:
+            try:
+                await _notify(
+                    dropper.chat_id,
+                    "❌ Замовлення не прийнято\n" + detail,
+                )
+            except Exception:
+                logger.exception(
+                    "notify duplicate ttn reject failed chat=%s",
+                    getattr(dropper, "chat_id", ""),
+                )
         raise HTTPException(status_code=400, detail=detail)
 
     @app.post("/api/orders")
@@ -1992,6 +2097,12 @@ def create_web_app(
             ttn_status = "provided"
         else:
             ttn_status = "pending_create"
+
+        if own_ttn:
+            await _reject_if_duplicate_own_ttn(
+                dropper=dropper,
+                ttn_number=ttn_number,
+            )
 
         if own_ttn:
             await _reject_if_own_ttn_pdf_mismatch(
@@ -2105,6 +2216,12 @@ def create_web_app(
             delivery_method = "own_ttn"
         else:
             delivery_method = payload.delivery_method
+
+        if own_ttn:
+            await _reject_if_duplicate_own_ttn(
+                dropper=dropper,
+                ttn_number=ttn_number,
+            )
 
         order = storage.create_order(
             dropper_id=dropper.id,
@@ -2264,6 +2381,13 @@ def create_web_app(
             logger.exception(
                 "orders sheet sync after create %s failed",
                 order.get("order_number"),
+            )
+
+        try:
+            await _notify_repeat_client_orders(order)
+        except Exception:
+            logger.exception(
+                "repeat client notify failed %s", order.get("order_number")
             )
 
         return {"ok": True, "order": order}
@@ -2778,6 +2902,51 @@ def create_web_app(
             carrier = ""
             ttn_number = str(order.get("ttn_number") or "").strip()
 
+        if own_ttn:
+            await _reject_if_duplicate_own_ttn(
+                dropper=dropper,
+                ttn_number=ttn_number,
+                exclude_order_id=int(order_id),
+                notify_dropper=False,
+            )
+            pdf_b64_check = str(
+                getattr(validate_payload, "ttn_pdf_base64", None) or ""
+            ).strip()
+            from bot.accounts import canonical_ttn_key
+
+            ttn_changed = canonical_ttn_key(ttn_number) != canonical_ttn_key(
+                str(order.get("ttn_number") or "")
+            )
+            if pdf_b64_check or ttn_changed:
+                if not pdf_b64_check:
+                    try:
+                        from bot.warehouse import load_order_ttn_pdf_bytes
+                        import base64
+
+                        raw_pdf = load_order_ttn_pdf_bytes(order)
+                        if raw_pdf:
+                            pdf_b64_check = base64.b64encode(raw_pdf).decode("ascii")
+                    except Exception:
+                        logger.exception(
+                            "load existing ttn pdf for recheck %s failed",
+                            order.get("order_number"),
+                        )
+                        pdf_b64_check = ""
+                if not pdf_b64_check:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Прикріпіть файл PDF 100×100",
+                    )
+                await _reject_if_own_ttn_pdf_mismatch(
+                    dropper=dropper,
+                    pdf_b64=pdf_b64_check,
+                    ttn_number=ttn_number,
+                    carrier=carrier,
+                    filename=str(validate_payload.ttn_pdf_name or ""),
+                    phone=str(validate_payload.phone or ""),
+                    notify_dropper=actor_role == "dropper",
+                )
+
         safe_cart = []
         for item in validate_payload.cart:
             safe_cart.append(
@@ -3087,15 +3256,6 @@ def create_web_app(
             new_payload.pop("pending_balance_debit", None)
             new_payload.pop("pending_balance_debit_method", None)
 
-        if own_ttn and (
-            pdf_b64
-            or str(new_payload.get("ttn_pdf_name") or "").strip()
-            or old_payload.get("ttn_pdf_local_path")
-            or old_payload.get("ttn_pdf_drive_file_id")
-        ):
-            new_payload["ttn_pdf_hold"] = False
-            new_payload["ttn_pdf_ok"] = True
-            new_payload["ttn_pdf_check_message"] = "OK"
         keep_pdf_hold = False
         saved = storage.replace_order(
             order_id,

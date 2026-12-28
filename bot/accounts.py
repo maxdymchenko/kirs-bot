@@ -8,7 +8,7 @@ import os
 import secrets
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,13 @@ logger = logging.getLogger(__name__)
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def canonical_ttn_key(ttn_number: str) -> str:
+    """Ключ для порівняння ТТН: літери й цифри, без пробілів і дефісів."""
+    import re
+
+    return re.sub(r"[^A-Za-z0-9]", "", str(ttn_number or "")).upper()
 
 
 def _gen_referral_code() -> str:
@@ -396,6 +403,12 @@ class AppStorage:
                 """
                 CREATE INDEX IF NOT EXISTS idx_orders_created
                 ON orders(created_at DESC)
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_orders_ttn
+                ON orders(ttn_number)
                 """
             )
             conn.execute(
@@ -1984,6 +1997,40 @@ class AppStorage:
             ).fetchone()
         return self._row_order(row) if row else None
 
+    def find_active_order_by_ttn(
+        self,
+        ttn_number: str,
+        *,
+        exclude_order_id: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Активне замовлення з тією ж ТТН (скасовані / видалені не блокують)."""
+        key = canonical_ttn_key(ttn_number)
+        if not key:
+            return None
+        skip_id = int(exclude_order_id) if exclude_order_id else 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM orders
+                WHERE ttn_number IS NOT NULL AND ttn_number != ''
+                  AND status != 'cancelled'
+                ORDER BY id DESC
+                """
+            ).fetchall()
+        for row in rows:
+            order = self._row_order(row)
+            if skip_id and int(order.get("id") or 0) == skip_id:
+                continue
+            payload = order.get("payload") if isinstance(order.get("payload"), dict) else {}
+            if payload.get("owner_deleted"):
+                continue
+            stored = canonical_ttn_key(
+                order.get("ttn_number") or payload.get("ttn_number") or ""
+            )
+            if stored == key:
+                return order
+        return None
+
     def get_order_by_number(self, order_number: str) -> dict[str, Any] | None:
         key = str(order_number or "").strip()
         if not key:
@@ -2061,6 +2108,26 @@ class AppStorage:
             if len(out) >= limit:
                 break
         return out
+
+    def list_recent_orders_for_client_phone(
+        self, phone: str, *, days: int = 5, limit: int = 200
+    ) -> list[dict[str, Any]]:
+        """Активні замовлення того ж клієнта за останні N днів."""
+        window = max(1, min(int(days or 5), 60))
+        cutoff = datetime.now(timezone.utc) - timedelta(days=window)
+        recent: list[dict[str, Any]] = []
+        for order in self.list_orders_for_client_phone(phone, limit=limit):
+            if str(order.get("status") or "") == "cancelled":
+                continue
+            payload = order.get("payload") if isinstance(order.get("payload"), dict) else {}
+            if payload.get("owner_deleted"):
+                continue
+            created = _parse_iso_dt(str(order.get("created_at") or ""))
+            if created is not None and created < cutoff:
+                continue
+            recent.append(order)
+        recent.sort(key=lambda row: str(row.get("created_at") or ""))
+        return recent
 
     def list_orders_owner_archived(self, limit: int = 500) -> list[dict[str, Any]]:
         """Замовлення з payload.owner_archived (для допису Q у лист)."""

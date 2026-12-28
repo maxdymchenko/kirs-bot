@@ -522,6 +522,41 @@ def extract_waybill_candidates(pdf_bytes: bytes, filename: str = "") -> list[str
     return found
 
 
+def _np_numbers_from_label_text(text: str) -> list[str]:
+    """Номери ЕН Нової Пошти з тексту етикетки, включно з групами на кшталт «20 4514 …»."""
+    found: list[str] = []
+    seen: set[str] = set()
+    blob = str(text or "")
+    _collect_np_from_text(blob, found, seen)
+    for match in re.finditer(r"(?<!\d)(\d{2}(?:[\s\-]+\d{4}){3})(?!\d)", blob):
+        _remember_np_number(found, seen, match.group(1))
+    compact = re.sub(r"(?<=\d)[\s\-]+(?=\d)", "", blob)
+    for match in re.finditer(r"(?<!\d)(\d{14})(?!\d)", compact):
+        _remember_np_number(found, seen, match.group(1))
+    return found
+
+
+def _ttn_check_result(
+    *,
+    ok: bool,
+    expected: str,
+    found: list[str],
+    message: str,
+    official: str = "",
+) -> dict[str, Any]:
+    return {
+        "ok": bool(ok),
+        "ttn_ok": bool(ok),
+        "phone_ok": True,
+        "expected": expected,
+        "found": list(found or []),
+        "official": official,
+        "phone_expected": "",
+        "phone_found": [],
+        "message": message,
+    }
+
+
 def verify_ttn_pdf(
     *,
     pdf_bytes: bytes,
@@ -530,40 +565,182 @@ def verify_ttn_pdf(
     filename: str = "",
     phone: str = "",
 ) -> dict[str, Any]:
-    """Номер накладної і телефон з етикеткою не звіряємо.
+    """Звіряє номер ТТН з текстом самої етикетки.
 
-    Дроппер вводить їх сам. PDF лише зберігається; що це справжній PDF,
-    перевіряється до виклику цієї функції.
+    Ім'я файлу не підтверджує номер: інакше чужа етикетка з правильною
+    назвою файлу проходить перевірку. Телефон з PDF не звіряємо.
     """
-    del pdf_bytes, filename, phone
+    del filename, phone
     carrier_l = str(carrier or "").strip().lower()
     typed_raw = str(ttn_number or "").strip()
+    label_text = extract_pdf_plaintext(pdf_bytes)
+    unread_message = (
+        "Не вдалося прочитати номер накладної з етикетки. "
+        "Прикріпіть оригінальну етикетку 100×100 (текст/вектор), не скан-фото."
+    )
+
     if carrier_l == "rozetka" or looks_like_rozetka_ttn(typed_raw):
         expected = sanitize_rozetka_waybill(typed_raw)
-    else:
-        from bot.ukrposhta_tracking import (
-            is_s10_barcode,
-            is_ukrposhta_carrier,
-            sanitize_ukrposhta_barcode,
+        if not is_plausible_rozetka_waybill(expected):
+            return _ttn_check_result(
+                ok=False,
+                expected=expected,
+                found=[],
+                message="Вкажіть коректний номер накладної",
+            )
+        if not str(label_text or "").strip():
+            return _ttn_check_result(
+                ok=False,
+                expected=expected,
+                found=[],
+                message=unread_message,
+            )
+        found = _candidates_from_label_text(label_text)
+        rz_found = [
+            item
+            for item in found
+            if looks_like_rozetka_ttn(item) or waybills_match_exact(expected, item)
+        ]
+        match = any(waybills_match_exact(expected, item) for item in found)
+        if not match and _label_text_has_waybill(label_text, expected):
+            match = True
+            if expected not in found:
+                found.append(expected)
+                rz_found.append(expected)
+        if match:
+            return _ttn_check_result(
+                ok=True,
+                expected=expected,
+                found=found or [expected],
+                message="OK",
+            )
+        if not rz_found:
+            return _ttn_check_result(
+                ok=False,
+                expected=expected,
+                found=[],
+                message=unread_message,
+            )
+        preview = ", ".join(rz_found[:3])
+        return _ttn_check_result(
+            ok=False,
+            expected=expected,
+            found=rz_found,
+            message=(
+                f"Номер у замовленні ({expected}) не збігається з номером на етикетці "
+                f"({preview}). Кожна літера й цифра має збігатися."
+            ),
         )
 
-        if is_ukrposhta_carrier(carrier_l) or (
-            is_s10_barcode(typed_raw) and carrier_l not in {"nova_poshta", "np"}
+    from bot.ukrposhta_tracking import (
+        is_plausible_ukrposhta_barcode,
+        is_s10_barcode,
+        is_ukrposhta_carrier,
+        sanitize_ukrposhta_barcode,
+    )
+
+    if is_ukrposhta_carrier(carrier_l) or (
+        is_s10_barcode(typed_raw) and carrier_l not in {"nova_poshta", "np"}
+    ):
+        expected = sanitize_ukrposhta_barcode(typed_raw)
+        if not is_plausible_ukrposhta_barcode(expected):
+            return _ttn_check_result(
+                ok=False,
+                expected=expected,
+                found=[],
+                message=(
+                    "Вкажіть ШКІ Укрпошти: 13 цифр або міжнародний номер "
+                    "на кшталт RA123456785UA"
+                ),
+            )
+        if not str(label_text or "").strip():
+            return _ttn_check_result(
+                ok=False,
+                expected=expected,
+                found=[],
+                message=unread_message,
+            )
+        if _label_text_has_waybill(label_text, expected):
+            return _ttn_check_result(
+                ok=True,
+                expected=expected,
+                found=[expected],
+                message="OK",
+            )
+        found = _candidates_from_label_text(label_text)
+        for match in re.finditer(
+            r"(?<![A-Z0-9])([A-Z]{2}\d{9}[A-Z]{2})(?![A-Z0-9])",
+            label_text.upper(),
         ):
-            expected = sanitize_ukrposhta_barcode(typed_raw)
-        else:
-            expected = _digits_only(typed_raw) or typed_raw
-    return {
-        "ok": True,
-        "ttn_ok": True,
-        "phone_ok": True,
-        "expected": expected,
-        "found": [expected] if expected else [],
-        "official": "",
-        "phone_expected": "",
-        "phone_found": [],
-        "message": "OK",
-    }
+            if match.group(1) not in found:
+                found.append(match.group(1))
+        for match in re.finditer(r"(?<!\d)(\d{13})(?!\d)", label_text):
+            if match.group(1) not in found:
+                found.append(match.group(1))
+        if not found:
+            return _ttn_check_result(
+                ok=False,
+                expected=expected,
+                found=[],
+                message=unread_message,
+            )
+        preview = ", ".join(found[:3])
+        return _ttn_check_result(
+            ok=False,
+            expected=expected,
+            found=found,
+            message=(
+                f"Номер у замовленні ({expected}) не збігається з номером на етикетці "
+                f"({preview}). Кожна літера й цифра має збігатися."
+            ),
+        )
+
+    expected = _digits_only(typed_raw)
+    if len(expected) < 10:
+        return _ttn_check_result(
+            ok=False,
+            expected=expected,
+            found=[],
+            message="Вкажіть повний номер ТТН",
+        )
+    if not str(label_text or "").strip():
+        return _ttn_check_result(
+            ok=False,
+            expected=expected,
+            found=[],
+            message=unread_message,
+        )
+    found = _np_numbers_from_label_text(label_text)
+    match = any(_digits_only(item) == expected for item in found)
+    if not match and _label_text_has_waybill(label_text, expected):
+        match = True
+        if expected not in found:
+            found.append(expected)
+    if match:
+        return _ttn_check_result(
+            ok=True,
+            expected=expected,
+            found=found or [expected],
+            message="OK",
+            official=expected,
+        )
+    if not found:
+        return _ttn_check_result(
+            ok=False,
+            expected=expected,
+            found=[],
+            message=unread_message,
+        )
+    preview = ", ".join(found[:3])
+    return _ttn_check_result(
+        ok=False,
+        expected=expected,
+        found=found,
+        message=(
+            f"Номер у замовленні ({expected}) не збігається з номером на етикетці "
+            f"({preview})."
+        ),
+    )
 
 
 
@@ -844,8 +1021,8 @@ def apply_ttn_pdf_check(
     phone: str | None = None,
 ) -> dict[str, Any]:
     """
-    Зберегти прапорці етикетки. Номер накладної і телефон з PDF не звіряються.
-    Hold лишається лише якщо файл не вдалося прочитати як PDF.
+    Зберегти прапорці етикетки після звірки номера ТТН з PDF.
+    Якщо номер не збігся або етикетку не прочитано — hold, на упаковку не йде.
     """
     from datetime import datetime, timezone
 
