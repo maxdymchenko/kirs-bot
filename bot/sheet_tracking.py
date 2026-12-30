@@ -293,6 +293,81 @@ def lookup_ttn_details(storage: AppStorage, ttn: str) -> dict[str, Any]:
     }
 
 
+def _is_cancelled_sheet_status(status: str) -> bool:
+    st = str(status or "").casefold()
+    return any(w in st for w in ("скасов", "отмен"))
+
+
+def _rozetka_return_label(data: dict[str, Any] | None) -> str:
+    """Статус повернення для колонки N, якщо посилка Rozetka їде назад або вже повернулась."""
+    from bot.returns import (
+        STATUS_AWAITING_RECEIPT,
+        sheet_return_status,
+        sheet_text_is_return,
+    )
+    from bot.rmp_tracking import map_rmp_status
+
+    if not isinstance(data, dict):
+        return ""
+    text = str(data.get("last_status_name") or "").strip()
+    mapped = map_rmp_status(data.get("last_status"), text)
+    return_type = str(data.get("return_type") or "").strip().casefold()
+    is_return = mapped in {"refused", "returned", "return_at_warehouse"} or (
+        "return" in return_type and mapped not in {"failed", "received"}
+    )
+    if not is_return:
+        return ""
+    for label in (text, f"Повернення: {text}" if text else ""):
+        if (
+            label
+            and sheet_text_is_return(label)
+            and is_terminal_sheet_status(label)
+            and sheet_return_status(label) == STATUS_AWAITING_RECEIPT
+        ):
+            return label
+    return "Повернення"
+
+
+def _cancelled_rozetka_returns(
+    storage: AppStorage, rows: list[list[str]], pending: dict[int, str]
+) -> dict[int, str]:
+    """Скасовані замовлення маркетплейсу, посилка яких за трекінгом повертається.
+
+    Кабінет Rozetka може показати «Скасовано» і для вже відправленої посилки.
+    Повертає {номер рядка: новий статус}.
+    """
+    from bot.returns import SHEET_RETURN_OPEN_DAYS, _parse_sheet_return_dt
+    from bot.rmp_tracking import fetch_rmp_status_with_retry
+
+    now = datetime.now(KYIV).replace(tzinfo=None)
+    checked: dict[str, str] = {}
+    found: dict[int, str] = {}
+    for idx, row in enumerate(rows[1:], start=2):
+        row = list(row) + [""] * 14
+        order_no = str(row[1] or "").strip()
+        ttn = _clean_ttn(row[12]).upper()
+        status = pending.get(idx) or str(row[13] or "")
+        if not order_no or not _is_rozetka_ttn(ttn):
+            continue
+        if not _is_cancelled_sheet_status(status):
+            continue
+        created = _parse_sheet_return_dt(row[0])
+        if created is None or (now - created).days > SHEET_RETURN_OPEN_DAYS:
+            continue
+        # Замовлення дропперів із Mini App ведуться окремо.
+        if storage.get_order_by_number(order_no):
+            continue
+        if ttn not in checked:
+            try:
+                checked[ttn] = _rozetka_return_label(fetch_rmp_status_with_retry(ttn))
+            except Exception as exc:
+                logger.warning("Rozetka return check failed %s: %s", ttn, exc)
+                checked[ttn] = ""
+        if checked[ttn]:
+            found[idx] = checked[ttn]
+    return found
+
+
 def run_sheet_tracking_sync(storage: AppStorage) -> dict[str, Any]:
     """Прохід оновлення статусів у Google Sheet «Заказы».
 
@@ -418,6 +493,32 @@ def run_sheet_tracking_sync(storage: AppStorage) -> dict[str, Any]:
 
     paint_pairs.extend(skipped_paint)
 
+    pending = {int(u["range"][1:]): u["values"][0][0] for u in updates}
+    try:
+        cancelled_returns = _cancelled_rozetka_returns(storage, all_rows, pending)
+        if cancelled_returns:
+            # Пишемо лише в рядок, де досі той самий № замовлення.
+            numbers = ws.col_values(2)
+            cancelled_returns = {
+                idx: label
+                for idx, label in cancelled_returns.items()
+                if idx <= len(numbers)
+                and str(numbers[idx - 1]).strip() == str(all_rows[idx - 1][1]).strip()
+            }
+    except Exception:
+        logger.exception("Cancelled Rozetka returns check failed")
+        cancelled_returns = {}
+    if cancelled_returns:
+        updates = [u for u in updates if int(u["range"][1:]) not in cancelled_returns]
+        updates.extend(
+            {"range": f"N{idx}", "values": [[label]]}
+            for idx, label in cancelled_returns.items()
+        )
+        updated_count = len(updates)
+        paint_pairs = [
+            (idx, cancelled_returns.get(idx, status)) for idx, status in paint_pairs
+        ]
+
     if updates:
         # Пакетний запис у Google Sheet чанками по 80 комірок
         chunk_size = 80
@@ -452,5 +553,6 @@ def run_sheet_tracking_sync(storage: AppStorage) -> dict[str, Any]:
         "np_tracked": len(np_statuses),
         "rozetka_tracked": len(rozetka_statuses),
         "ukrposhta_tracked": len(up_statuses),
+        "cancelled_rozetka_returns": len(cancelled_returns),
         "updated_statuses": updated_count,
     }
