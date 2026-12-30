@@ -18,6 +18,7 @@ from bot.novaposhta import (
     map_np_status_code,
     np_payload_looks_like_redirect,
     np_tracking_is_redirect,
+    np_tracking_received_by_client,
 )
 from bot.rmp_tracking import (
     fetch_rmp_status_with_retry,
@@ -963,11 +964,45 @@ async def apply_tracking_event(
         np_tracking_is_redirect(tracking_row)
         or np_payload_looks_like_redirect(payload_prev)
     )
+    received_after_refusal = False
+    if (
+        is_np
+        and mapped == "received"
+        and not ever_received
+        and not is_redirect
+        and prev in {"refused", "returned", "return_at_warehouse"}
+    ):
+        from bot.returns import (
+            REASON_RECEIVED_AFTER_REFUSAL,
+            can_clear_return_after_receipt,
+            revert_false_auto_return,
+        )
+
+        if can_clear_return_after_receipt(storage, order):
+            row = tracking_row if isinstance(tracking_row, dict) else {}
+            if "LastCreatedOnTheBasisDocumentType" not in row and isinstance(
+                ret_prev, dict
+            ):
+                # Неповний webhook: рішення ухвалить плановий трекінг повернень.
+                result["mapped"] = prev
+                return result
+            if np_tracking_received_by_client(row):
+                received_after_refusal = True
+                order = (
+                    revert_false_auto_return(
+                        storage, order, reason=REASON_RECEIVED_AFTER_REFUSAL
+                    )
+                    or order
+                )
+                payload_prev = order.get("payload") or {}
+                ret_prev = None
+                result["order"] = order
     if (
         mapped == "received"
         and not ever_received
         and not payload_prev.get("return_after_received")
         and not is_redirect
+        and not received_after_refusal
     ):
         from bot.returns import (
             STATUS_AWAITING_RECEIPT,
@@ -1145,6 +1180,29 @@ async def apply_tracking_event(
                 order.get("order_number"),
             )
         await _maybe_eval_buyout(storage, order, notify)
+        if received_after_refusal and owner_notify:
+            lines = [
+                "✅ Заявку на повернення знято",
+                "",
+                f"Замовлення: {order.get('order_number')}",
+                f"ТТН: {order.get('ttn_number')}",
+                "Клієнт забрав посилку після відмови. Замовлення у вкладці «Отримано».",
+            ]
+            if entry:
+                lines.append(
+                    f"Прибуток нараховано дропперу: +{round(float(entry.get('amount') or 0), 2)} ₴"
+                )
+            if goods_entry:
+                lines.append(
+                    "З балансу дроппера списано «Дроп ціна»: "
+                    f"−{round(abs(float(goods_entry.get('amount') or 0)), 2)} ₴"
+                )
+            try:
+                sent = owner_notify("\n".join(lines))
+                if hasattr(sent, "__await__"):
+                    await sent
+            except Exception:
+                logger.exception("notify received after refusal failed")
 
     if mapped in {"returned", "refused"} and prev not in {"returned", "refused"}:
         # Якщо прибуток уже встигли нарахувати — сторнуємо
@@ -1701,7 +1759,10 @@ async def run_np_maintenance_once(
         from bot.returns import track_return_ttns_async
 
         ret_stats = await track_return_ttns_async(
-            storage, owner_notify=owner_notify
+            storage, owner_notify=owner_notify, notify=notify
+        )
+        stats["return_received_by_client"] = int(
+            ret_stats.get("received_by_client") or 0
         )
         stats["return_ttn_checked"] = int(ret_stats.get("checked") or 0)
         stats["return_ttn_moved"] = int(ret_stats.get("moved") or 0)

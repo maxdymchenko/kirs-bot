@@ -592,6 +592,20 @@ def np_tracking_is_redirect(row: dict[str, Any] | None) -> bool:
     )
 
 
+def np_tracking_received_by_client(row: dict[str, Any] | None) -> bool:
+    """Оригінальну ТТН отримав клієнт: зворотної накладної (CargoReturn) немає.
+
+    При справжньому поверненні оригінальна ТТН лишається у відмові,
+    а «отримано» отримує окрема зворотна накладна.
+    """
+    if not isinstance(row, dict) or "LastCreatedOnTheBasisDocumentType" not in row:
+        return False
+    if str(row.get("StatusCode") or "").strip() not in {"9", "10", "11", "106"}:
+        return False
+    dtype = str(row.get("LastCreatedOnTheBasisDocumentType") or "").casefold()
+    return "return" not in dtype
+
+
 def np_payload_looks_like_redirect(payload: dict[str, Any] | None) -> bool:
     if not isinstance(payload, dict):
         return False

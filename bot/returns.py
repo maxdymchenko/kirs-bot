@@ -13,6 +13,7 @@ from bot.novaposhta import (
     map_np_status_code,
     np_payload_looks_like_redirect,
     np_tracking_is_redirect,
+    np_tracking_received_by_client,
 )
 from bot.rmp_tracking import (
     fetch_rmp_status_with_retry,
@@ -306,6 +307,38 @@ def _should_auto_return(order: dict[str, Any]) -> bool:
     return ttn in {"refused", "returned", "return_at_warehouse"}
 
 
+REASON_RECEIVED_AFTER_REFUSAL = "np_received_after_refusal"
+
+
+def can_clear_return_after_receipt(storage: AppStorage, order: dict[str, Any]) -> bool:
+    """Чи можна зняти автозаявку, коли клієнт забрав посилку після відмови."""
+    payload = order.get("payload") if isinstance(order.get("payload"), dict) else {}
+    if payload.get("return_settled") or payload.get("return_after_received"):
+        return False
+    if "return" in str(payload.get("np_basis_document_type") or "").casefold():
+        return False
+    ret = payload.get("dropper_return")
+    if not (isinstance(ret, dict) and ret.get("status")):
+        return True
+    if not is_auto_return(ret):
+        return False
+    if ttn_search_digits(ret.get("ttn_number")) != ttn_search_digits(
+        order.get("ttn_number")
+    ):
+        return False
+    st = normalize_return_status(ret.get("status"))
+    if st == STATUS_AWAITING_RECEIPT:
+        return True
+    if st != STATUS_AWAITING_CONFIRM:
+        return False
+    # Ручне рішення власника не скасовуємо.
+    return not any(
+        str(change.get("actor_role") or "") == "owner"
+        and str(change.get("summary") or "").startswith("Зворотну ТТН отримано")
+        for change in storage.list_order_changes(int(order["id"]), limit=100)
+    )
+
+
 def revert_false_auto_return(
     storage: AppStorage,
     order: dict[str, Any] | None,
@@ -322,6 +355,7 @@ def revert_false_auto_return(
     if normalize_return_status(ret.get("status")) == STATUS_ACCEPTED:
         return order
 
+    received = reason == REASON_RECEIVED_AFTER_REFUSAL
     payload["dropper_return"] = None
     payload["false_auto_return_cleared_at"] = _now_iso()
     payload["false_auto_return_reason"] = str(reason or "").strip()
@@ -338,8 +372,16 @@ def revert_false_auto_return(
                 dropper_id=dropper_id,
                 amount=cost,
                 entry_type="return_delivery_reversal",
-                title=f"Сторно доставки (переадресація) · {order_number}",
-                note="Помилкова відмова: це була переадресація, не повернення",
+                title=(
+                    f"Сторно доставки (посилку отримано) · {order_number}"
+                    if received
+                    else f"Сторно доставки (переадресація) · {order_number}"
+                ),
+                note=(
+                    "Клієнт забрав посилку після відмови"
+                    if received
+                    else "Помилкова відмова: це була переадресація, не повернення"
+                ),
                 related_order_id=order_number,
             )
         payload["return_delivery_debited"] = False
@@ -353,7 +395,11 @@ def revert_false_auto_return(
             actor_role="system",
             actor_label="Нова Пошта",
             change_type="tracking",
-            summary="Знято помилкову заявку на повернення (переадресація)",
+            summary=(
+                "Знято заявку на повернення: клієнт забрав посилку після відмови"
+                if received
+                else "Знято помилкову заявку на повернення (переадресація)"
+            ),
             diff=[
                 {
                     "field": "dropper_return",
@@ -802,6 +848,7 @@ async def _apply_return_tracking_mapped(
     owner_notify: OwnerNotifyFn | None,
     tracking_row: dict[str, Any] | None = None,
     allow_redirect_repair: bool = False,
+    notify: NotifyFn | None = None,
 ) -> None:
     ret = dict(order.get("dropper_return") or {})
     auto = is_auto_return(ret)
@@ -812,6 +859,29 @@ async def _apply_return_tracking_mapped(
         if repaired.get("ok"):
             stats["redirect_repaired"] += 1
         return
+    if (
+        allow_redirect_repair
+        and auto
+        and np_tracking_received_by_client(tracking_row)
+        and can_clear_return_after_receipt(storage, order)
+    ):
+        from bot.np_fulfillment import apply_tracking_event
+
+        full = storage.get_order(int(order["id"])) or order
+        applied = await apply_tracking_event(
+            storage,
+            full,
+            status_code=tracking_row.get("StatusCode"),
+            status_text=str(tracking_row.get("Status") or ""),
+            tracking_row=tracking_row,
+            notify=notify,
+            owner_notify=owner_notify,
+        )
+        if applied.get("mapped") == "received":
+            stats["received_by_client"] = stats.get("received_by_client", 0) + 1
+            return
+        order = storage.get_order(int(order["id"])) or order
+        ret = dict((order.get("payload") or {}).get("dropper_return") or ret)
     should_close = (
         mapped_closes_auto_return(mapped)
         if auto
@@ -846,6 +916,7 @@ async def track_return_ttns_async(
     storage: AppStorage,
     *,
     owner_notify: OwnerNotifyFn | None = None,
+    notify: NotifyFn | None = None,
 ) -> dict[str, int]:
     """Опитування статусів зворотних ТТН заявок на повернення."""
     from bot.np_fulfillment import list_np_clients
@@ -910,6 +981,7 @@ async def track_return_ttns_async(
                 owner_notify=owner_notify,
                 tracking_row=row,
                 allow_redirect_repair=True,
+                notify=notify,
             )
 
     for index, order in enumerate(rmp_orders[:40]):
