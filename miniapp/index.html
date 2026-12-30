@@ -7,7 +7,7 @@
   <link rel="icon" type="image/png" href="/static/favicon.png?v=20260912icon1" />
   <link rel="apple-touch-icon" href="/static/favicon.png?v=20260912icon1" />
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/static/styles.css?v=20261227del1" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261230notice1" />
 </head>
 <body>
   <div class="app">
@@ -180,7 +180,7 @@
       <div id="ownerTabReturns" class="owner-panel hidden">
         <h2 class="section-title">Заявки на повернення</h2>
         <p class="hint">
-          Сюди потрапляють свіжі відмови з таблиці «Заказы» за останні 30 днів, які
+          Сюди потрапляють свіжі відмови з таблиці «Заказы» за останні 60 днів, які
           ще не забрані, і заявки дропперів з Mini App. Старі й уже позначені
           «забрали» / «отримали» в таблиці тут не показуються. «В архів» ставить у
           таблиці «ПОВЕРНЕННЯ ЗАБРАЛИ» і прибирає рядок, без зміни балансу. Пошук —
@@ -401,6 +401,11 @@
         <div id="ownerBlacklist" class="results"></div>
       </div>
     </section>
+
+    <div id="shippingNotice" class="shipping-notice hidden" role="alert">
+      <div class="shipping-notice-title"><span aria-hidden="true">‼️❗️</span> УВАГА! <span aria-hidden="true">❗️‼️</span></div>
+      <div>Відправка усіх поданих замовлень починається з <strong>11.01.2027</strong>, будь ласка, попереджайте про це Ваших клієнтів і подавайте замовлення якщо вони згодні на такі терміни відправки.</div>
+    </div>
 
     <nav class="tabs hidden" id="mainTabs">
       <button type="button" class="tab active" data-tab="catalog">Каталог</button>
@@ -1116,6 +1121,6 @@
       </div>
     </div>
   </div>
-  <script src="/static/app.js?v=20261227del1"></script>
+  <script src="/static/app.js?v=20261230notice1"></script>
 </body>
 </html>

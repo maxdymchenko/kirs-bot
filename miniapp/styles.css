@@ -599,6 +599,31 @@ select {
   font-weight: 600;
 }
 
+.shipping-notice {
+  margin: 4px 16px 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #fdecec;
+  border: 2px solid var(--danger);
+  color: #8f1d1d;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.shipping-notice-title {
+  margin-bottom: 6px;
+  color: #c62828;
+  font-size: 17px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.shipping-notice strong {
+  white-space: nowrap;
+  font-weight: 800;
+}
+
 .owner-tabs {
   margin: 8px 0 14px;
   display: grid;

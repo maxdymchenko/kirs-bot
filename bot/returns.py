@@ -86,7 +86,7 @@ _SHEET_LIVE_STATUS_WORDS = (
     "прямуе",
 )
 # Відмова в таблиці лишається назавжди. Старші за цей строк уже забрані.
-SHEET_RETURN_OPEN_DAYS = 30
+SHEET_RETURN_OPEN_DAYS = 60
 
 
 def sheet_text_is_return(status: str, note: str = "") -> bool:

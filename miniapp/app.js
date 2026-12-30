@@ -298,6 +298,7 @@
     previewDropperSelect: document.getElementById("previewDropperSelect"),
     previewBackOwner: document.getElementById("previewBackOwner"),
     previewBanner: document.getElementById("previewBanner"),
+    shippingNotice: document.getElementById("shippingNotice"),
   };
 
   const dropperSettings = {
@@ -8454,7 +8455,17 @@ ${
     }
   }
 
+  // Тимчасове повідомлення дропперам: показуємо до 10.01.2027 включно (Київ).
+  const SHIPPING_NOTICE_UNTIL = Date.parse("2027-01-11T00:00:00+02:00");
+
   function setTopbarOrderVisible(show) {
+    if (els.shippingNotice) {
+      const inDropperCabinet =
+        sessionState.role === "dropper" ||
+        (sessionState.role === "owner" && previewState.mode === "dropper");
+      const visible = show && inDropperCabinet && Date.now() < SHIPPING_NOTICE_UNTIL;
+      els.shippingNotice.classList.toggle("hidden", !visible);
+    }
     if (els.topbarActions) els.topbarActions.classList.toggle("hidden", !show);
     if (els.cartChip) els.cartChip.classList.toggle("hidden", !show);
     if (els.settingsChip) els.settingsChip.classList.toggle("hidden", !show);
