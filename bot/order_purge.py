@@ -68,6 +68,10 @@ def _unlink_local_pdfs(order: dict[str, Any]) -> None:
         path = Path(raw)
         if not path.is_absolute():
             continue
+        order_no = str(order.get("order_number") or "").strip()
+        # Старі файли зі спільними назвами можуть належати й іншим замовленням.
+        if not order_no or not path.name.startswith(f"{order_no}_"):
+            continue
         try:
             if path.is_file():
                 path.unlink()

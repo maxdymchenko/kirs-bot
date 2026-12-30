@@ -2923,7 +2923,8 @@ def create_web_app(
                         from bot.warehouse import load_order_ttn_pdf_bytes
                         import base64
 
-                        raw_pdf = load_order_ttn_pdf_bytes(order)
+                        # Нижче файл звіряється вже з новим номером ТТН.
+                        raw_pdf = load_order_ttn_pdf_bytes(order, verify=False)
                         if raw_pdf:
                             pdf_b64_check = base64.b64encode(raw_pdf).decode("ascii")
                     except Exception:
@@ -4821,6 +4822,18 @@ def create_web_app(
             raise HTTPException(status_code=400, detail="Некоректний PDF") from exc
         if pdf_bytes[:4] != b"%PDF":
             raise HTTPException(status_code=400, detail="Файл не є PDF")
+        from bot.ttn_pdf_verify import verify_ttn_pdf
+
+        order_payload = order.get("payload") or {}
+        order_ttn = str(order.get("ttn_number") or order_payload.get("ttn_number") or "")
+        if order_ttn:
+            check = verify_ttn_pdf(
+                pdf_bytes=pdf_bytes,
+                ttn_number=order_ttn,
+                carrier=str(order_payload.get("own_ttn_carrier") or ""),
+            )
+            if not check.get("ok") and check.get("found"):
+                raise HTTPException(status_code=400, detail=str(check.get("message")))
         name = str(payload.pdf_name or "").strip() or f"{order.get('order_number')}.pdf"
         saved = persist_order_ttn_pdf(
             storage,

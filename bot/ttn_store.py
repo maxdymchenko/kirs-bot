@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import re
@@ -62,18 +63,45 @@ def _safe_filename(*parts: str) -> str:
     return raw[:180]
 
 
+def bound_order_pdf_filename(order_number: str, ttn_number: str = "") -> str:
+    """Імʼя файлу замовлення: номер замовлення + ТТН, без оригінальної назви завантаження."""
+    order_no = str(order_number or "").strip() or "order"
+    ttn = str(ttn_number or "").strip() or "label"
+    return _safe_filename(order_no[:60], ttn[:60])
+
+
+def pdf_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def save_pdf_bytes(
     data: bytes,
     *,
     filename: str,
     now: datetime | None = None,
 ) -> dict[str, Any]:
+    """Записати PDF, ніколи не перезаписуючи наявний файл з іншим вмістом."""
     if not data:
         raise ValueError("Порожній PDF")
     day = ensure_day_dir(now)
     name = _safe_filename(filename)
-    path = day / name
-    path.write_bytes(data)
+    stem = name[:-4] if name.lower().endswith(".pdf") else name
+    digest = pdf_sha256(data)
+    attempt = 0
+    while True:
+        path = day / name
+        try:
+            with open(path, "xb") as fh:
+                fh.write(data)
+            break
+        except FileExistsError:
+            if path.is_file() and path.read_bytes() == data:
+                break
+            attempt += 1
+            if attempt > 50:
+                raise
+            tail = digest[:10] if attempt == 1 else f"{digest[:10]}_{attempt}"
+            name = f"{stem[:150]}_{tail}.pdf"
     rel = f"{day.name}/{name}"
     return {
         "path": str(path),

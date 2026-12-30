@@ -216,6 +216,38 @@ def _collect_np_from_filename(name: str, found: list[str], seen: set[str]) -> No
         _add_unique(found, seen, digits)
 
 
+def pdf_belongs_to_order(order: dict[str, Any], pdf_bytes: bytes) -> bool:
+    """Чи можна віддати цей PDF як етикетку замовлення.
+
+    Закріплений файл звіряємо за контрольною сумою. Для старих файлів без неї
+    відхиляємо етикетку, на якій прочитано номер іншої ТТН.
+    """
+    if not order or not pdf_bytes:
+        return False
+    payload = order.get("payload") if isinstance(order.get("payload"), dict) else {}
+    ttn = str(order.get("ttn_number") or payload.get("ttn_number") or "").strip()
+    expected_hash = str(payload.get("ttn_pdf_sha256") or "").strip()
+    if expected_hash:
+        from bot.accounts import canonical_ttn_key
+        from bot.ttn_store import pdf_sha256
+
+        if pdf_sha256(pdf_bytes) != expected_hash:
+            return False
+        bound_ttn = str(payload.get("ttn_pdf_bound_ttn") or "").strip()
+        if not bound_ttn or canonical_ttn_key(bound_ttn) == canonical_ttn_key(ttn):
+            return True
+    if not ttn:
+        return True
+    check = verify_ttn_pdf(
+        pdf_bytes=pdf_bytes,
+        ttn_number=ttn,
+        carrier=str(payload.get("own_ttn_carrier") or "").strip(),
+    )
+    if check.get("ok"):
+        return True
+    return not check.get("found")
+
+
 def pdf_has_meest_mark(pdf_bytes: bytes | None) -> bool:
     """Чи етикетка Rozetka з відправкою через склад Meest (текст/URL у PDF)."""
     if not pdf_bytes:

@@ -385,6 +385,8 @@ def build_payload_from_edit(
         "ttn_pdf_override",
         "ttn_pdf_overridden_at",
         "ttn_pdf_overridden_by",
+        "ttn_pdf_sha256",
+        "ttn_pdf_bound_ttn",
         "ttn_pdf_local_path",
         "ttn_pdf_local_abs",
         "ttn_pdf_drive_file_id",

@@ -148,41 +148,7 @@ def upload_pdf_bytes(
     name = _safe_filename(filename)
     session = _session()
 
-    # Якщо файл з таким імʼям уже є — оновлюємо вміст
-    q = (
-        f"name = '{name.replace(chr(39), '')}' and '{parent}' in parents "
-        "and mimeType != 'application/vnd.google-apps.folder' and trashed = false"
-    )
-    existing = session.get(
-        DRIVE_FILES,
-        params={
-            "q": q,
-            "fields": "files(id,name)",
-            "pageSize": 1,
-            **_DRIVE_PARAMS,
-        },
-        timeout=30,
-    )
-    existing.raise_for_status()
-    files = (existing.json() or {}).get("files") or []
-    if files:
-        file_id = str(files[0].get("id") or "")
-        upd = session.patch(
-            f"{DRIVE_UPLOAD}/{file_id}",
-            params={"uploadType": "media", **_DRIVE_PARAMS},
-            headers={"Content-Type": "application/pdf"},
-            data=data,
-            timeout=60,
-        )
-        upd.raise_for_status()
-        return {
-            "file_id": file_id,
-            "folder_id": parent,
-            "folder_name": day["name"],
-            "name": name,
-            "updated": True,
-        }
-
+    # Завжди новий файл: наявний вміст на Drive не перезаписуємо.
     boundary = "=======kirs_ttn_upload======="
     meta = json.dumps(
         {"name": name, "parents": [parent], "mimeType": "application/pdf"},
@@ -251,19 +217,28 @@ def persist_order_ttn_pdf(
     """
     if not pdf_bytes:
         return None
-    from bot.ttn_store import save_pdf_bytes
+    from bot.ttn_store import bound_order_pdf_filename, pdf_sha256, save_pdf_bytes
 
-    order_number = str(order.get("order_number") or "")
+    order_number = str(order.get("order_number") or "") or f"id{order.get('id')}"
     ttn = str(
         order.get("ttn_number")
         or (order.get("payload") or {}).get("ttn_number")
         or ""
     )
-    name = filename or _safe_filename(order_number, ttn or "label")
+    # Імʼя на диску залежить лише від замовлення: однакові назви завантажень
+    # (наприклад Dropify.pdf) не можуть перезаписати чужу етикетку.
+    name = bound_order_pdf_filename(order_number, ttn)
+    original_name = str(filename or "").strip()
     patch: dict[str, Any] = {
         "ttn_pdf_drive_source": source,
         "ttn_pdf_drive_saved_at": datetime.now(KYIV).isoformat(timespec="seconds"),
+        "ttn_pdf_sha256": pdf_sha256(pdf_bytes),
+        "ttn_pdf_bound_ttn": ttn,
+        "ttn_pdf_drive_file_id": "",
+        "ttn_pdf_drive_folder_id": "",
     }
+    if original_name and source in {"upload", "manual_attach"}:
+        patch["ttn_pdf_name"] = original_name
     try:
         local = save_pdf_bytes(pdf_bytes, filename=name)
         patch.update(
@@ -294,7 +269,7 @@ def persist_order_ttn_pdf(
     # у service account немає квоти — буде 403 storageQuotaExceeded).
     if root_folder_id():
         try:
-            uploaded = upload_pdf_bytes(pdf_bytes, filename=name)
+            uploaded = upload_pdf_bytes(pdf_bytes, filename=local.get("name") or name)
             patch.update(
                 {
                     "ttn_pdf_drive_file_id": uploaded.get("file_id") or "",
@@ -327,11 +302,11 @@ def persist_order_receipt_pdf(
     """Зберегти PDF квитанції оплати на реквізити (локально)."""
     if not pdf_bytes:
         return None
-    from bot.ttn_store import save_pdf_bytes
+    from bot.ttn_store import bound_order_pdf_filename, save_pdf_bytes
 
-    order_number = str(order.get("order_number") or "")
+    order_number = str(order.get("order_number") or "") or f"id{order.get('id')}"
     raw_name = str(filename or "").strip() or f"{order_number}_receipt.pdf"
-    name = raw_name if raw_name.lower().endswith(".pdf") else f"{raw_name}.pdf"
+    name = bound_order_pdf_filename(order_number, "receipt")
     try:
         local = save_pdf_bytes(pdf_bytes, filename=name)
     except Exception:

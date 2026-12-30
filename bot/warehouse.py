@@ -1862,9 +1862,14 @@ def mark_order_shipped(
     return storage.get_order(sqlite_id) or order
 
 
-def load_order_ttn_pdf_bytes(order: dict[str, Any]) -> bytes:
-    """Локальний PDF етикетки, інакше копія з Drive."""
+class TtnPdfMismatchError(ValueError):
+    """Збережений PDF не належить цьому замовленню."""
+
+
+def load_order_ttn_pdf_bytes(order: dict[str, Any], *, verify: bool = True) -> bytes:
+    """Локальний PDF етикетки, інакше копія з Drive. Чужий файл не віддаємо."""
     from bot.ttn_drive import download_pdf_bytes
+    from bot.ttn_pdf_verify import pdf_belongs_to_order
     from bot.ttn_store import read_pdf_bytes
 
     payload = order.get("payload") if isinstance(order.get("payload"), dict) else {}
@@ -1875,22 +1880,34 @@ def load_order_ttn_pdf_bytes(order: dict[str, Any]) -> bytes:
     ).strip()
     file_id = str(payload.get("ttn_pdf_drive_file_id") or "").strip()
     last_err: Exception | None = None
+    mismatch = False
     if local:
         try:
             data = read_pdf_bytes(local)
-            if data:
-                return data
         except Exception as exc:
+            data = b""
             last_err = exc
             logger.info(
                 "TTN local PDF missing for view %s: %s",
                 order.get("order_number"),
                 exc,
             )
+        if data:
+            if not verify or pdf_belongs_to_order(order, data):
+                return data
+            mismatch = True
     if file_id:
         data = download_pdf_bytes(file_id)
         if data:
-            return data
+            if not verify or pdf_belongs_to_order(order, data):
+                return data
+            mismatch = True
+    if mismatch:
+        logger.warning("TTN PDF mismatch order=%s path=%s", order.get("order_number"), local)
+        raise TtnPdfMismatchError(
+            f"{order.get('order_number')}: PDF етикетки не збігається з ТТН замовлення. "
+            "Потрібно повторно прикріпити оригінальний файл."
+        )
     raise ValueError(
         f"{order.get('order_number')}: немає PDF етикетки"
         + (f" ({last_err})" if last_err else "")
@@ -1898,14 +1915,13 @@ def load_order_ttn_pdf_bytes(order: dict[str, Any]) -> bytes:
 
 
 def order_ttn_pdf_filename(order: dict[str, Any]) -> str:
+    from bot.ttn_store import bound_order_pdf_filename
+
     payload = order.get("payload") if isinstance(order.get("payload"), dict) else {}
-    name = str(
-        payload.get("ttn_pdf_drive_name") or payload.get("ttn_pdf_name") or ""
-    ).strip()
-    if name.lower().endswith(".pdf"):
-        return name[:180]
-    no = str(order.get("order_number") or "ttn").strip() or "ttn"
-    return f"{no}.pdf"
+    ttn = str(order.get("ttn_number") or payload.get("ttn_number") or "").strip()
+    name = bound_order_pdf_filename(str(order.get("order_number") or ""), ttn)
+    # Заголовок Content-Disposition приймає лише ASCII.
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", name)
 
 
 def order_has_ttn_pdf(order: dict[str, Any]) -> bool:
@@ -1960,7 +1976,6 @@ def ensure_order_ttn_pdf(storage: AppStorage, order: dict[str, Any]) -> dict[str
     (для замовлень, створених ключем власника).
     """
     from bot.ttn_drive import persist_order_ttn_pdf
-    from bot.ttn_store import read_pdf_bytes
 
     payload = order.get("payload") or {}
     if payload.get("sheet_order"):
@@ -1972,21 +1987,28 @@ def ensure_order_ttn_pdf(storage: AppStorage, order: dict[str, Any]) -> dict[str
         order["payload"] = payload
         return order
 
-    local = str(
-        payload.get("ttn_pdf_local_path") or payload.get("ttn_pdf_local_abs") or ""
-    ).strip()
-    if local:
+    if (
+        payload.get("ttn_pdf_local_path")
+        or payload.get("ttn_pdf_local_abs")
+        or payload.get("ttn_pdf_drive_file_id")
+    ):
         try:
-            read_pdf_bytes(local)
+            load_order_ttn_pdf_bytes(order)
             return order
+        except TtnPdfMismatchError:
+            if order.get("own_ttn") or payload.get("own_ttn"):
+                raise
+            logger.info(
+                "TTN PDF mismatch for %s — try NP re-download",
+                order.get("order_number"),
+            )
         except Exception:
+            if payload.get("ttn_pdf_drive_file_id"):
+                return order
             logger.info(
                 "TTN local PDF missing for %s — try NP re-download",
                 order.get("order_number"),
             )
-
-    if payload.get("ttn_pdf_drive_file_id"):
-        return order
 
     if order.get("own_ttn"):
         raise ValueError(
@@ -2009,36 +2031,23 @@ def merge_ready_ttn_pdfs(storage: AppStorage, orders: list[dict[str, Any]]) -> b
     """Злити PDF накладних: 1 файл = 1+ листів, кожна накладна з нової сторінки."""
     from pypdf import PdfReader, PdfWriter
 
-    from bot.ttn_drive import download_pdf_bytes
-    from bot.ttn_store import read_pdf_bytes
-
     writer = PdfWriter()
     used = 0
     errors: list[str] = []
+    mismatches: list[str] = []
     for order in orders:
         try:
             order = ensure_order_ttn_pdf(storage, order)
-        except Exception as exc:
-            errors.append(str(exc))
+        except TtnPdfMismatchError:
+            mismatches.append(str(order.get("order_number") or order.get("id")))
             continue
         payload = order.get("payload") or {}
-        local = str(
-            payload.get("ttn_pdf_local_path")
-            or payload.get("ttn_pdf_local_abs")
-            or ""
-        ).strip()
-        file_id = str(payload.get("ttn_pdf_drive_file_id") or "").strip()
         mem = payload.get("_label_pdf_bytes")
         try:
             if isinstance(mem, (bytes, bytearray)) and mem:
                 raw = bytes(mem)
-            elif local:
-                raw = read_pdf_bytes(local)
-            elif file_id:
-                raw = download_pdf_bytes(file_id)
             else:
-                errors.append(str(order.get("order_number") or order.get("id")))
-                continue
+                raw = load_order_ttn_pdf_bytes(order)
             reader = PdfReader(io.BytesIO(raw))
             for page in reader.pages:
                 writer.add_page(page)
@@ -2048,6 +2057,11 @@ def merge_ready_ttn_pdfs(storage: AppStorage, orders: list[dict[str, Any]]) -> b
                 "merge pdf failed order=%s", order.get("order_number")
             )
             errors.append(f"{order.get('order_number')}: {exc}")
+    if mismatches:
+        raise TtnPdfMismatchError(
+            f"PDF етикетки не збігається з ТТН: {', '.join(mismatches[:10])}. "
+            "Прикріпіть оригінальний файл або зніміть позначку з цих замовлень."
+        )
     if used == 0:
         raise ValueError(
             "Немає PDF накладних для злиття. "
